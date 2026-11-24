@@ -83,12 +83,13 @@ export async function generateSceneStory(ctx: SceneStoryContext): Promise<string
   lines.push(
     '',
     source
-      ? 'Task: explain this scene cinematically, like a film director narrating the shot. One voiceover paragraph (2-4 sentences, ~40-70 words): set the mood, describe the action and what is at stake, and keep character dialogue as short quoted lines. Do not mention panels, pages, OCR, or formatting.'
+      ? 'Task: narrate this scene as the next beat of the story. One voiceover paragraph (3-5 sentences, ~50-90 words). Do not mention panels, pages, OCR, or formatting.'
       : 'Task: rewrite the draft into a tighter cinematic explanation (2-4 sentences): mood, action, stakes, quoted dialogue.',
   );
   if (ctx.instruction?.trim()) lines.push(`Extra instruction: ${ctx.instruction.trim()}`);
   lines.push(
-    'Write the narration in HINDI (Devanagari script) — natural spoken Hindi, no English words except unavoidable names.',
+    'Write the narration in HINDI (Devanagari script).',
+    NARRATION_STYLE,
     'Output ONLY the narration text — no labels, no markdown, no preamble.'
   );
 
@@ -120,8 +121,27 @@ export interface ChapterStory {
   story: string;
 }
 
+/**
+ * Hindi manhwa "explanation / recap" YouTube voice: a storyteller talking
+ * straight to the viewer, not a literal description of the pictures.
+ */
+const NARRATION_STYLE = `NARRATION STYLE — Hindi manhwa explanation video. A friendly YouTube storyteller talking to the viewer. Match the voice of this real sample (copy the VOICE, never its content):
+
+"""
+यह कहानी एक ऐसे मोटे और भद्दे प्रिंस की है, जिसे कोई भी पसंद नहीं करता था। जिसके बाद में उसका इतना तगड़ा ग्लो अप होता है कि पूरा किंगडम शॉक हो जाता है। लेकिन कहानी में ट्विस्ट है: जितना ईज़ी आप समझ रहे हो, उतना ईज़ी बिल्कुल भी नहीं है। देखिए, इससे आगे मैं हिंट नहीं देने वाला हूँ। चलिए, शुरू करते हैं हमारी कहानी को। ... वो खुद के बारे में बताती है कि कैसे वो हजारों सालों से अलग-अलग हीरोज़ के हाथों में थी, जिसके कारण से उन्हें बहुत बड़ी उपाधियाँ मिलीं। लेकिन एक वक्त ऐसा आया कि उसे एक ऐसा महान योद्धा मिला था, जिसने हर किसी को हरा दिया था। लिटरली, वो हर किसी को हरा पा रहा था। उसके सामने कोई नहीं था, और ऊपर से उसके हाथों में उस तलवार की ताकत थी। और इसलिए वो एक ड्रैगन से फाइट करने के लिए पहुँच गया था ...
+"""
+
+Rules:
+- Casual spoken Hindi in Devanagari. English words people really say stay English but are written in Devanagari: "ग्लो अप", "किंगडम", "ट्विस्ट", "ईज़ी", "हिंट", "कैरेक्टर", "फाइट", "हिस्ट्री", "सर्वेंट्स", "लिटरली", "शॉक".
+- Talk TO the viewer, in flowing connected sentences joined by "लेकिन", "और इसलिए", "जिसके कारण से", "और ऊपर से", "तभी", "देखिए". Natural storytelling tense like the sample (past with some present), never robotic or formal/literary Hindi.
+- Tell the story: who the character is, what happens, why it matters, what they feel and believe. Do NOT describe pictures, panels, colours or camera. Dialogue becomes narration ("वो बताती है कि…"); at most one short quoted line.
+- Build curiosity: the very first part may open with a hook about the whole chapter ("यह कहानी … की है", a teaser, "चलिए शुरू करते हैं"); NO such opening on later parts. Reveals and "लिटरली"-style emphasis are welcome; end the chapter on a cliffhanger.
+- Every part continues the previous one smoothly — one story told in a single breath. Introduce characters by name the first time and keep names consistent.`;
+
 const STORY_BODY =
-  `For EVERY page of this comic chapter, write the scene's story as a cinematic voiceover paragraph — like a film director explaining the shot: set the mood, describe the action and what is at stake, and keep character dialogue as short quoted lines. 2-4 sentences, ~40-70 words per page. Never mention panels, pages, or formatting inside the story text. Write every story in HINDI (Devanagari script) — natural spoken Hindi, no English words except unavoidable names.`;
+  `For EVERY page of this comic chapter, write that page's part of the story as a voiceover paragraph, 3-5 sentences (~50-90 words) — together all pages must read as ONE continuous story. Never mention panels, pages, images or formatting inside the story text. Write every story in HINDI (Devanagari script).
+
+${NARRATION_STYLE}`;
 
 const STORY_TASK = (n: number, pageRange?: string) =>
   `${STORY_BODY}\n\nReturn STRICT JSON — an array of exactly ${n} objects, one per page${pageRange ? ` — use page numbers ${pageRange} exactly as given` : ' in page order, page numbers 1-based'}:
@@ -239,4 +259,51 @@ export async function generateChapterStories(
     if (!firstReason) firstReason = lastErr?.message || String(lastErr);
   }
   throw lastErr;
+}
+
+/**
+ * Narration for ONE detected scene, grounded in what that scene actually
+ * contains (its own dialogue + action). The page/chapter story is context for
+ * the plot only - events that belong to other scenes must not be narrated.
+ */
+export async function generateAlignedSceneNarration(ctx: {
+  seriesTitle?: string;
+  chapterTitle?: string;
+  chapterNumber?: number;
+  pageStory?: string;
+  sceneIndexOnPage: number;
+  scenesOnPage: number;
+  text: string;
+  action: string;
+  nextText?: string;
+  previousNarrations?: string[];
+}): Promise<string> {
+  const lines = [
+    'You narrate ONE scene of an animated webtoon video. The narration must match exactly what is shown and said in THIS scene.',
+  ];
+  if (ctx.seriesTitle) {
+    lines.push(`Series: "${ctx.seriesTitle}" - Chapter ${ctx.chapterNumber ?? ''} "${ctx.chapterTitle || ''}"`.trim());
+  }
+  if (ctx.pageStory?.trim()) {
+    lines.push('', 'Story of the whole page, for plot context ONLY (do NOT retell parts that belong to other scenes):', '"""', ctx.pageStory.trim(), '"""');
+  }
+  const prev = (ctx.previousNarrations || []).filter(Boolean);
+  if (prev.length) {
+    lines.push('', 'Narration of the previous scenes (already told - continue from here, do not repeat):');
+    prev.forEach((p) => lines.push(`- ${p}`));
+  }
+  lines.push('', `This is scene ${ctx.sceneIndexOnPage} of ${ctx.scenesOnPage} on its page.`);
+  lines.push(`What THIS scene shows: ${ctx.action || '(unclear)'}`);
+  lines.push(ctx.text.trim() ? `Dialogue/text in THIS scene:\n${ctx.text.trim()}` : 'This scene has no dialogue - narrate the action and emotion only.');
+  if (ctx.nextText?.trim()) lines.push('', `Dialogue of the NEXT scene (do NOT narrate it here):\n${ctx.nextText.trim()}`);
+  lines.push(
+    '',
+    'Task: narrate only this scene - what the characters say (as narration) and do in it. 2-4 sentences, ~40-80 words. Do not mention panels, images or formatting.',
+    'Write the narration in HINDI (Devanagari script).',
+    NARRATION_STYLE,
+    'Output ONLY the narration text - no labels, no markdown, no preamble.'
+  );
+  const text = cleanNarration(await generateAIText(lines.join('\n')));
+  if (!text) throw new Error('AI provider returned an empty narration');
+  return ensureHindi(text);
 }

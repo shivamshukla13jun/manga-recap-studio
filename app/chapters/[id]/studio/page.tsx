@@ -487,6 +487,30 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     patchScene(scene._id, { narrationHi: data.data.narrationHi });
   };
 
+  /** Read this scene's own dialogue + action (vision) and narrate exactly that. */
+  const alignSceneNarration = async (scene: any) => {
+    const res = await fetch(`/api/scenes/${scene._id}/story`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ align: true }),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Scene alignment failed');
+    patchScene(scene._id, { narrationHi: data.data.narrationHi, dialogue: data.data.dialogue });
+  };
+
+  /** Match narration to what each scene really shows/says, scene by scene in order. */
+  const alignScenes = async (targets: any[]) => {
+    const ordered = [...targets].sort((a, b) => (a.order || 0) - (b.order || 0));
+    if (!ordered.length) return;
+    const done = await runForScenes(ordered, alignSceneNarration);
+    setAiGenMessage(
+      `Narration matched to what each scene shows for ${done}/${ordered.length} scenes` +
+        (done < ordered.length ? ' (the rest keep the page-story text)' : '')
+    );
+    setTimeout(() => setAiGenMessage(''), 8000);
+  };
+
   const generateVoiceForScene = async (scene: any) => {
     const res = await fetch(`/api/scenes/${scene._id}/tts`, {
       method: 'POST',
@@ -599,6 +623,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           (data.data.fallbackReason ? ` — fell back: ${data.data.fallbackReason}` : '')
       );
       setTimeout(() => setAiGenMessage(''), 6000);
+      // Scenes already exist: re-match narration to each scene's own picture + dialogue
+      if (scenes.length > 0) await alignScenes(scenes);
     } catch (e: any) {
       alert(e.message || 'Story generation failed');
     } finally {
@@ -892,6 +918,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       setSelectedPageIds([]);
       // Auto-cut blank gaps on the pages just added
       await autoCutBlankGapsAll(created, true);
+      // Narration must match each scene's own picture + dialogue
+      await alignScenes(created);
     } catch (err) {
       console.error(err);
       alert('Error adding pages to the video');
@@ -1525,6 +1553,16 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 />
                 Split tall pages into detected scenes
               </label>
+              <button
+                type="button"
+                onClick={() => alignScenes(scenes)}
+                disabled={!!aiGenProgress || batchAdding || scenes.length === 0}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                title="A vision model reads each scene's own speech bubbles + action, then the narration is rewritten to match exactly that scene"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Match narration to scenes</span>
+              </button>
               <div>
                 <label className="block text-[10px] font-semibold text-neutral-400 uppercase mb-1">
                   New Scene Transition

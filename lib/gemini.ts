@@ -165,12 +165,12 @@ export async function generateWithGemini(prompt: string): Promise<string> {
 const PDF_INLINE_LIMIT = 15 * 1024 * 1024;
 
 /** Build the PDF content part — inline base64 for small files, Files API upload for big ones. */
-async function uploadPdfPart(ai: any, pdf: Buffer): Promise<any> {
+async function uploadPdfPart(ai: any, pdf: Buffer, mimeType = 'application/pdf'): Promise<any> {
   if (pdf.length <= PDF_INLINE_LIMIT) {
-    return { inlineData: { data: pdf.toString('base64'), mimeType: 'application/pdf' } };
+    return { inlineData: { data: pdf.toString('base64'), mimeType } };
   }
   const uploaded = await ai.files.upload({
-    file: new Blob([new Uint8Array(pdf)], { type: 'application/pdf' }),
+    file: new Blob([new Uint8Array(pdf)], { type: mimeType }),
   });
   // Large files can sit in PROCESSING briefly — poll until ACTIVE (they
   // auto-expire in ~48h, no manual cleanup needed).
@@ -180,7 +180,7 @@ async function uploadPdfPart(ai: any, pdf: Buffer): Promise<any> {
     if (f.state === 'FAILED') throw new Error('Gemini file upload failed to process');
     await new Promise((r) => setTimeout(r, 2000));
   }
-  return { fileData: { fileUri: uploaded.uri, mimeType: 'application/pdf' } };
+  return { fileData: { fileUri: uploaded.uri, mimeType } };
 }
 
 /**
@@ -188,7 +188,7 @@ async function uploadPdfPart(ai: any, pdf: Buffer): Promise<any> {
  * as generateWithGemini. Returns '' when no keys are configured; throws the
  * last error when every key/model fails.
  */
-export async function generateWithGeminiPdf(prompt: string, pdf: Buffer): Promise<string> {
+export async function generateWithGeminiPdf(prompt: string, pdf: Buffer, mimeType = 'application/pdf'): Promise<string> {
   const { GeminiKey } = await db();
   const keys = await getGeminiKeys();
   if (!keys.length) return '';
@@ -208,7 +208,7 @@ export async function generateWithGeminiPdf(prompt: string, pdf: Buffer): Promis
     // File uploads live inside each key's project — prepare per key.
     let pdfPart: any;
     try {
-      pdfPart = await uploadPdfPart(ai, pdf);
+      pdfPart = await uploadPdfPart(ai, pdf, mimeType);
     } catch (e: any) {
       lastErr = e;
       if (isAuthError(e)) {
@@ -254,3 +254,7 @@ export async function generateWithGeminiPdf(prompt: string, pdf: Buffer): Promis
   }
   throw lastErr || new Error('All Gemini keys/models returned empty responses');
 }
+
+/** Same key × model chain, for a single JPEG image + prompt. */
+export const generateWithGeminiImage = (prompt: string, jpeg: Buffer) =>
+  generateWithGeminiPdf(prompt, jpeg, 'image/jpeg');

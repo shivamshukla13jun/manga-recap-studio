@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/mongodb';
 import { Scene } from '@/models/Scene';
 import { aiConfigured } from '@/lib/ai';
-import { generateSceneStory } from '@/lib/story';
+import { generateSceneStory, generateAlignedSceneNarration } from '@/lib/story';
+import { sceneImageBuffer } from '@/lib/sceneImage';
+import { describeScene } from '@/lib/sceneAlign';
 import { splitStoryForSegments } from '@/lib/storySplit';
 import { keptFraction } from '@/lib/video/cleanup';
 
@@ -50,6 +52,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .reverse()
       .map((s: any) => s.narrationHi || s.narration)
       .filter(Boolean);
+
+    // Align mode: read THIS scene (dialogue + action) with a vision model, then
+    // narrate exactly that - the page story is plot context only.
+    if (body.align) {
+      const siblings = await Scene.find({ chapterId: scene.chapterId, pageId: scene.pageId }).sort({ order: 1 }).lean();
+      const idx = Math.max(0, siblings.findIndex((x: any) => String(x._id) === String(scene._id)));
+      const seen = await describeScene(await sceneImageBuffer(scene, page));
+      const nextScene: any = siblings[idx + 1];
+      const narration = await generateAlignedSceneNarration({
+        seriesTitle: (series as any)?.title,
+        chapterTitle: chapter?.title,
+        chapterNumber: chapter?.chapterNumber,
+        pageStory: (page as any)?.aiStory || '',
+        sceneIndexOnPage: idx + 1,
+        scenesOnPage: Math.max(1, siblings.length),
+        text: seen.text,
+        action: seen.action,
+        nextText: nextScene?.dialogue || '',
+        previousNarrations,
+      });
+      scene.dialogue = seen.text;
+      scene.narrationHi = narration;
+      await scene.save();
+      return NextResponse.json({ success: true, data: scene });
+    }
 
     // No page text but the whole-chapter story exists: take this scene's
     // slice of the page story instead of calling the AI again.
