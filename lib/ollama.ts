@@ -36,13 +36,30 @@ export async function getOllamaModelChain(): Promise<string[]> {
   }
 }
 
+/** Vision-capable models used to transcribe page images (first = preferred). */
+export const DEFAULT_OLLAMA_VISION_MODELS = ['gemma3:4b', 'llama3.2-vision:latest', 'qwen2.5vl:3b'];
+export const OLLAMA_VISION_MODELS_SETTING = 'ollamaVisionModels';
+
+export async function getOllamaVisionChain(): Promise<string[]> {
+  const env = (process.env.OLLAMA_VISION_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean);
+  if (env.length) return env;
+  try {
+    const { Setting } = await db();
+    const doc = await Setting.findOne({ name: OLLAMA_VISION_MODELS_SETTING }).lean();
+    const list = Array.isArray(doc?.value) ? doc!.value.map(String).filter(Boolean) : [];
+    return list.length ? list : DEFAULT_OLLAMA_VISION_MODELS;
+  } catch {
+    return DEFAULT_OLLAMA_VISION_MODELS;
+  }
+}
+
 /**
  * CPU generation and model pulls can run for many minutes — use an undici
  * dispatcher with all timeouts disabled so nothing aborts mid-run.
  * Falls back to default fetch limits if undici isn't resolvable.
  */
 let noTimeoutAgent: any = undefined;
-async function unlimitedFetchInit(): Promise<Record<string, any>> {
+export async function unlimitedFetchInit(): Promise<Record<string, any>> {
   if (noTimeoutAgent === undefined) {
     try {
       const { Agent } = await import('undici');
@@ -191,9 +208,12 @@ export async function ensureOllamaModel(model: string): Promise<void> {
  * pulled automatically. Returns '' when the daemon is unreachable; throws the
  * last error when every model fails (callers keep their own fallbacks).
  */
-export async function generateWithOllama(prompt: string): Promise<string> {
+export async function generateWithOllama(
+  prompt: string,
+  opts?: { format?: 'json'; images?: string[]; models?: string[] }
+): Promise<string> {
   if (!(await ollamaReachable())) return '';
-  const models = await getOllamaModelChain();
+  const models = opts?.models?.length ? opts.models : await getOllamaModelChain();
 
   let lastErr: any = null;
   for (const model of models) {
@@ -204,7 +224,12 @@ export async function generateWithOllama(prompt: string): Promise<string> {
       const res = await fetch(`${ollamaUrl()}/api/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, prompt, stream: true }),
+        body: JSON.stringify({
+          model,
+          prompt,
+          stream: true,
+          ...(opts?.format ? { format: opts.format } : {}),
+        }),
         ...(await unlimitedFetchInit()),
       });
       if (!res.ok || !res.body) throw new Error(`ollama generate ${res.status}`);
@@ -234,4 +259,9 @@ export async function generateWithOllama(prompt: string): Promise<string> {
     }
   }
   throw lastErr || new Error('All Ollama models returned empty responses');
+}
+
+/** Run an image prompt through the Ollama vision chain (base64 images, no data: prefix). */
+export async function generateWithOllamaVision(prompt: string, images: string[]): Promise<string> {
+  return generateWithOllama(prompt, { images, models: await getOllamaVisionChain() });
 }

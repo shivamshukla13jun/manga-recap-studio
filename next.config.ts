@@ -58,7 +58,10 @@ const nextConfig: NextConfig = {
   transpilePackages: ['motion'],
   // Keep multer/minio external — they are plain Node libs and bundling them
   // inside route handlers has caused worker crashes in dev mode.
-  serverExternalPackages: ['minio', 'multer'],
+  // pdfjs-dist must stay external too: the server-side extractor imports its
+  // worker via a real Node file:// URL, which webpack would rewrite to a
+  // bogus vendor-chunks path if bundled.
+  serverExternalPackages: ['minio', 'multer', 'pdfjs-dist'],
   webpack: (config, { dev }) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

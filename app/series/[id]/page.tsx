@@ -3,9 +3,11 @@
 import React, { useEffect, useRef, useState, use } from 'react';
 import Navbar from '@/components/Navbar';
 import Link from 'next/link';
-import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle } from 'lucide-react';
-import { uploadWithProgress, formatBytes } from '@/lib/uploadWithProgress';
-import { extractCbzInBrowser } from '@/lib/cbzClient';
+import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle, Check, X } from 'lucide-react';
+import { formatBytes } from '@/lib/uploadWithProgress';
+import { extractCbzInBrowser, ClientPage } from '@/lib/cbzClient';
+import { extractPdfInBrowser } from '@/lib/pdfClient';
+import { buildChapterPdfBlob } from '@/lib/pdfBuildClient';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,15 +21,23 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
   const [refreshing, setRefreshing] = useState(false);
   const [inLibrary, setInLibrary] = useState(false);
 
-  // CBZ upload state
+  // Chapter file upload state (.cbz or .pdf)
   const fileRef = useRef<HTMLInputElement>(null);
-  const [cbzFile, setCbzFile] = useState<File | null>(null);
+  const [chapterFile, setChapterFile] = useState<File | null>(null);
   const [chapterNumber, setChapterNumber] = useState('');
   const [chapterTitle, setChapterTitle] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadProgressLabel, setUploadProgressLabel] = useState('');
+  // Page-selection review — extracted pages with preview URLs; `keep=false`
+  // means the page is never uploaded or added to the chapter. Kept pages are
+  // renumbered 1..N in the array's visual order (reorderable), and the
+  // stored chapter PDF is built from kept pages in the same order — so
+  // PDF page ↔ order stays aligned for whole-chapter AI story generation.
+  const [reviewPages, setReviewPages] = useState<
+    (ClientPage & { text?: string; url: string; keep: boolean })[] | null
+  >(null);
 
   // Delete state
   const [deletingChapterId, setDeletingChapterId] = useState<string | null>(null);
@@ -106,18 +116,54 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cbzFile) return setUploadError('Choose a .cbz file first');
+    if (!chapterFile) return setUploadError('Choose a .cbz or .pdf file first');
     if (!chapterNumber.trim()) return setUploadError('Chapter number is required');
     setUploading(true);
     setUploadError('');
     setUploadProgress(0);
-    setUploadProgressLabel('Extracting pages from CBZ…');
+    const isPdf = /\.pdf$/i.test(chapterFile.name);
+    setUploadProgressLabel(isPdf ? 'Rendering PDF pages…' : 'Extracting pages from CBZ…');
     try {
-      // 1. Extract page images from CBZ in the browser
-      const pages = await extractCbzInBrowser(cbzFile);
-      if (pages.length === 0) throw new Error('No image pages found in the CBZ file');
+      // 1. Extract page images in the browser (PDF pages render to PNG and
+      //    carry their embedded text, so they can skip OCR entirely)
+      const pages: (ClientPage & { text?: string })[] = isPdf
+        ? await extractPdfInBrowser(chapterFile, (done, total) =>
+            setUploadProgressLabel(`Rendering PDF page ${done}/${total}…`))
+        : await extractCbzInBrowser(chapterFile);
+      if (pages.length === 0) throw new Error(isPdf ? 'The PDF has no pages' : 'No image pages found in the CBZ file');
 
-      // 2. Create the chapter doc (JSON, fast)
+      // 2. Hand off to the review step — the user unchecks pages to skip
+      //    (covers, credits…) before anything is stored server-side.
+      setReviewPages(
+        pages.map((p) => ({ ...p, url: URL.createObjectURL(p.blob), keep: true }))
+      );
+    } catch (err: any) {
+      setUploadError(err.message || 'Upload failed');
+    } finally {
+      setUploading(false);
+      setUploadProgress(0);
+      setUploadProgressLabel('');
+    }
+  };
+
+  const cancelReview = () => {
+    reviewPages?.forEach((p) => URL.revokeObjectURL(p.url));
+    setReviewPages(null);
+  };
+
+  // Phase 2 — runs after the user confirms the page selection.
+  const confirmUpload = async () => {
+    if (!reviewPages || !chapterFile) return;
+    const selected = reviewPages.filter((p) => p.keep);
+    if (!selected.length) return setUploadError('Select at least one page to upload');
+    reviewPages.forEach((p) => URL.revokeObjectURL(p.url));
+    setReviewPages(null);
+
+    setUploading(true);
+    setUploadError('');
+    setUploadProgress(0);
+    try {
+      // 1. Create the chapter doc (JSON, fast)
       setUploadProgressLabel('Creating chapter…');
       const createRes = await fetch('/api/chapters', {
         method: 'POST',
@@ -132,25 +178,46 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
       if (!createData.success) throw new Error(createData.error || 'Failed to create chapter');
       const chapterId = createData.data._id;
 
-      // 3. Upload each page one-by-one in order — skip duplicates (409)
+      // 2. Build the chapter PDF in the BROWSER from the kept pages only —
+      //    nothing is generated server-side. Skipped pages are excluded, and
+      //    CBZ chapters get a real PDF too. Gemini's whole-chapter story
+      //    generation reads this document visually.
+      setUploadProgressLabel('Building chapter PDF…');
+      const docPdf = await buildChapterPdfBlob(selected, (done, total) =>
+        setUploadProgressLabel(`Building chapter PDF — page ${done}/${total}…`));
+      setUploadProgressLabel('Storing chapter PDF for AI story generation…');
+      const docFd = new FormData();
+      docFd.append('document', docPdf, `${chapterFile.name.replace(/\.[^.]+$/, '')}.pdf`);
+      const docRes = await fetch(`/api/chapters/${chapterId}/document`, { method: 'POST', body: docFd });
+      const docData = await docRes.json().catch(() => ({}));
+      if (!docData.success) {
+        console.warn('Chapter PDF storage failed:', docData.error || docRes.status);
+        setUploadProgressLabel(`PDF storage failed (${docData.error || docRes.status}) — continuing without it; Gemini whole-chapter stories need the PDF, re-upload it in the studio`);
+      }
+
+      // 3. Upload each kept page one-by-one, renumbered 1..N in the user's
+      //    chosen order — the built PDF contains only kept pages in this same
+      //    order, so PDF page ↔ order stays aligned for AI stories.
       let uploaded = 0;
       let skipped = 0;
-      for (let i = 0; i < pages.length; i++) {
-        const page = pages[i];
-        const pct = Math.round(((i + 1) / pages.length) * 100);
+      for (let i = 0; i < selected.length; i++) {
+        const page = selected[i];
+        const order = i + 1;
+        const pct = Math.round(((i + 1) / selected.length) * 100);
         setUploadProgress(pct);
-        setUploadProgressLabel(`Uploading page ${page.order}/${pages.length} — ${page.fileName} (${formatBytes(page.size)})`);
+        setUploadProgressLabel(`Uploading page ${order}/${selected.length} — ${page.fileName} (${formatBytes(page.size)})`);
 
         const fd = new FormData();
         fd.append('page', page.blob, page.fileName);
-        fd.append('order', String(page.order));
+        fd.append('order', String(order));
+        if (page.text) fd.append('extractedText', page.text);
         const res = await fetch(`/api/chapters/${chapterId}/pages`, { method: 'POST', body: fd });
         const data = await res.json();
         if (res.status === 409) {
           skipped++; // duplicate order — already exists, skip
           continue;
         }
-        if (!data.success) throw new Error(`Page ${page.order}: ${data.error || 'upload failed'}`);
+        if (!data.success) throw new Error(`Page ${order}: ${data.error || 'upload failed'}`);
         uploaded++;
       }
       if (skipped > 0) {
@@ -164,8 +231,8 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
       if (!finData.success) throw new Error(finData.error || 'Finalize failed');
 
       setUploadProgress(100);
-      setUploadProgressLabel(`Done — ${pages.length} pages uploaded`);
-      setCbzFile(null);
+      setUploadProgressLabel(`Done — ${uploaded} pages uploaded`);
+      setChapterFile(null);
       setChapterNumber('');
       setChapterTitle('');
       if (fileRef.current) fileRef.current.value = '';
@@ -340,18 +407,19 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
         <form onSubmit={handleUpload} className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
           <h2 className="text-sm font-bold text-white flex items-center space-x-2 uppercase tracking-wider">
             <Upload className="w-4 h-4 text-indigo-400" />
-            <span>Upload Chapter (.cbz)</span>
+            <span>Upload Chapter (.cbz / .pdf)</span>
           </h2>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex items-center justify-center space-x-2 bg-neutral-800 hover:bg-neutral-700 border border-dashed border-neutral-600 hover:border-indigo-500 text-neutral-300 px-4 py-2.5 rounded-xl text-sm transition-all"
+              disabled={!!reviewPages}
+              className="flex items-center justify-center space-x-2 bg-neutral-800 hover:bg-neutral-700 border border-dashed border-neutral-600 hover:border-indigo-500 text-neutral-300 px-4 py-2.5 rounded-xl text-sm transition-all disabled:opacity-50"
             >
               <FileArchive className="w-4 h-4 text-indigo-400" />
-              <span className="truncate max-w-[220px]">{cbzFile ? cbzFile.name : 'Choose .cbz file'}</span>
+              <span className="truncate max-w-[220px]">{chapterFile ? chapterFile.name : 'Choose .cbz or .pdf'}</span>
             </button>
-            <input ref={fileRef} type="file" accept=".cbz,.zip" onChange={(e) => setCbzFile(e.target.files?.[0] || null)} className="hidden" />
+            <input ref={fileRef} type="file" accept=".cbz,.zip,.pdf" onChange={(e) => setChapterFile(e.target.files?.[0] || null)} className="hidden" />
             <input
               className={`${inputCls} w-28`}
               placeholder="Ch. #"
@@ -368,7 +436,7 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
             />
             <button
               type="submit"
-              disabled={uploading || !cbzFile}
+              disabled={uploading || !chapterFile || !!reviewPages}
               className="inline-flex items-center justify-center space-x-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition-all shadow"
             >
               {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
@@ -391,8 +459,140 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
             </div>
           )}
           {uploadError && <p className="text-xs text-red-400">{uploadError}</p>}
-          <p className="text-[11px] text-neutral-500">A .cbz is a ZIP archive of the chapter&apos;s page images. Pages are extracted in your browser, then uploaded one by one to MinIO.</p>
+          <p className="text-[11px] text-neutral-500">A .cbz is a ZIP archive of the chapter&apos;s page images; a .pdf is rendered page-by-page. Both are processed in your browser — you pick which pages to keep, then they upload one by one to MinIO (PDF embedded text comes along, skipping OCR).</p>
         </form>
+
+        {/* Page-selection review — choose which pages to keep before storing */}
+        {reviewPages && (
+          <div className="bg-neutral-900 border border-indigo-500/40 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                Select pages to keep — {reviewPages.filter((p) => p.keep).length} of {reviewPages.length}
+              </h2>
+              <div className="flex items-center space-x-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setReviewPages((prev) => prev?.map((p) => ({ ...p, keep: true })) || null)}
+                  className="text-indigo-400 hover:text-indigo-300 font-semibold"
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewPages((prev) => prev?.map((p) => ({ ...p, keep: false })) || null)}
+                  className="text-neutral-400 hover:text-neutral-300 font-semibold"
+                >
+                  Select none
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-neutral-500">
+              ✕ removes a page entirely (covers, credits, ads — never uploaded). ‹ › reorders. Click a removed page to restore it.
+            </p>
+            <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-10 gap-1.5 max-h-[55vh] overflow-y-auto pr-1">
+              {reviewPages.map((p, i) => (
+                <div
+                  key={p.order}
+                  className={`relative rounded-lg overflow-hidden border-2 transition-all group ${
+                    p.keep
+                      ? 'border-indigo-500/60 hover:border-indigo-400'
+                      : 'border-neutral-700 opacity-40 hover:opacity-70'
+                  }`}
+                  title={`${p.fileName}${p.text ? ' • has text' : ''}`}
+                >
+                  <img
+                    src={p.url}
+                    alt={`Page ${p.order}`}
+                    onClick={() =>
+                      !p.keep &&
+                      setReviewPages(
+                        (prev) => prev?.map((pg, j) => (j === i ? { ...pg, keep: true } : pg)) || null
+                      )
+                    }
+                    className={`w-full h-24 object-cover object-top bg-neutral-800 ${p.keep ? '' : 'cursor-pointer'}`}
+                  />
+                  {/* top controls: reorder + remove (only on kept pages) */}
+                  {p.keep && (
+                    <div className="absolute top-0 inset-x-0 flex items-center justify-between px-0.5 pt-0.5 bg-gradient-to-b from-black/70 to-transparent">
+                      <div className="flex space-x-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          disabled={i === 0}
+                          onClick={() =>
+                            setReviewPages((prev) => {
+                              if (!prev || i === 0) return prev;
+                              const arr = [...prev];
+                              [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]];
+                              return arr;
+                            })
+                          }
+                          className="w-4 h-4 rounded bg-neutral-900/80 text-white text-[10px] leading-none flex items-center justify-center hover:bg-indigo-600 disabled:opacity-30"
+                          title="Move earlier"
+                        >
+                          ‹
+                        </button>
+                        <button
+                          type="button"
+                          disabled={i === reviewPages.length - 1}
+                          onClick={() =>
+                            setReviewPages((prev) => {
+                              if (!prev || i === prev.length - 1) return prev;
+                              const arr = [...prev];
+                              [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]];
+                              return arr;
+                            })
+                          }
+                          className="w-4 h-4 rounded bg-neutral-900/80 text-white text-[10px] leading-none flex items-center justify-center hover:bg-indigo-600 disabled:opacity-30"
+                          title="Move later"
+                        >
+                          ›
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReviewPages(
+                            (prev) => prev?.map((pg, j) => (j === i ? { ...pg, keep: false } : pg)) || null
+                          )
+                        }
+                        className="w-4 h-4 rounded bg-red-600/90 text-white flex items-center justify-center hover:bg-red-500"
+                        title="Remove page"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-1 pb-0.5 pt-3 flex items-center justify-between pointer-events-none">
+                    <span className="text-[10px] font-bold text-white truncate">Pg {p.order}</span>
+                    {p.keep && (
+                      <span className="w-3.5 h-3.5 rounded-full bg-indigo-500 flex items-center justify-center flex-shrink-0">
+                        <Check className="w-2 h-2 text-white" />
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-end space-x-2">
+              <button
+                type="button"
+                onClick={cancelReview}
+                className="px-4 py-2 rounded-xl text-sm font-semibold text-neutral-300 bg-neutral-800 hover:bg-neutral-700 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmUpload}
+                disabled={!reviewPages.some((p) => p.keep)}
+                className="inline-flex items-center space-x-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold px-5 py-2 rounded-xl text-sm transition-all shadow"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload {reviewPages.filter((p) => p.keep).length} pages</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {deleteError && (
           <div className="bg-red-600/20 border border-red-500/30 rounded-xl px-4 py-3 flex items-center space-x-2 text-red-400 text-sm">
@@ -413,7 +613,7 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
         {chapters.length === 0 ? (
           <div className="text-center py-16 bg-neutral-900/50 rounded-2xl border border-neutral-800">
             <FileArchive className="w-10 h-10 text-neutral-600 mx-auto mb-3" />
-            <p className="text-sm text-neutral-400">No chapters yet — upload a .cbz above to create the first one.</p>
+            <p className="text-sm text-neutral-400">No chapters yet — upload a .cbz or .pdf above to create the first one.</p>
           </div>
         ) : (
           <div className="space-y-3">

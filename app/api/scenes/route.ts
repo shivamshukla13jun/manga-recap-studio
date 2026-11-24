@@ -21,8 +21,13 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     await connectDB();
 
-    // Clean narration: if missing or generic placeholder, try to load page's extractedText or keep empty
-    if (body.narration == null || body.narration.startsWith('Narration for Page')) {
+    // Narration defaults: the page's AI story is Hindi → narrationHi;
+    // English narration falls back to the page's raw extracted text.
+    if (
+      body.narrationHi == null ||
+      body.narration == null ||
+      body.narration.startsWith('Narration for Page')
+    ) {
       const { Page } = await import('@/models/Page');
       let pageDoc: any = null;
       if (body.pageId) {
@@ -31,7 +36,10 @@ export async function POST(req: NextRequest) {
           $or: [{ _id: body.pageId.length === 24 ? body.pageId : undefined }, { order: body.order }],
         });
       }
-      body.narration = pageDoc?.extractedText || '';
+      if (body.narrationHi == null) body.narrationHi = pageDoc?.aiStory || pageDoc?.extractedTextHi || '';
+      if (body.narration == null || body.narration.startsWith('Narration for Page')) {
+        body.narration = pageDoc?.extractedText || '';
+      }
     }
 
     const scene = await Scene.create(body);

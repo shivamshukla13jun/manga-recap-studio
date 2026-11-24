@@ -23,6 +23,8 @@ export interface IPageDoc extends Document {
   processedKey?: string;
   /** English narration text extracted by OCR. */
   extractedText?: string;
+  /** AI-written cinematic story for this page (whole-chapter generation). */
+  aiStory?: string;
   /** Hindi narration text (Devanagari). */
   extractedTextHi?: string;
   /** Raw OCR lines (reading order). */
@@ -44,6 +46,7 @@ const PageSchema = new Schema<IPageDoc>(
     publicId: { type: String, default: '' },
     processedKey: { type: String, default: '' },
     extractedText: { type: String, default: '' },
+    aiStory: { type: String, default: '' },
     extractedTextHi: { type: String, default: '' },
     ocrRaw: { type: String, default: '' },
     ocrProvider: { type: String, default: '' },
@@ -54,6 +57,11 @@ const PageSchema = new Schema<IPageDoc>(
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Page && !mongoose.models.Page.schema.path('processedKey')) mongoose.deleteModel('Page');
+if (
+  mongoose.models.Page &&
+  !(mongoose.models.Page.schema.path('processedKey') && mongoose.models.Page.schema.path('aiStory'))
+) {
+  mongoose.deleteModel('Page');
+}
 
 export const Page: Model<IPageDoc> = mongoose.models.Page || mongoose.model<IPageDoc>('Page', PageSchema);

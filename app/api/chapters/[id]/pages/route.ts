@@ -67,6 +67,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const key = `chapters/${id}/pages/${String(order).padStart(4, '0')}-${Date.now()}${ext}`;
     const stored = await uploadFile(file.buffer, key, file.originalname, file.mimetype);
 
+    // Born-digital PDF pages send their embedded text with the upload —
+    // ocrProvider 'pdf' marks where the text came from.
+    const extractedText = typeof fields.extractedText === 'string' ? fields.extractedText.trim() : '';
+
     const page = await Page.create({
       chapterId: id,
       pageId: `${id}_page_${order}`,
@@ -74,6 +78,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       originalUrl: stored.url,
       editedUrl: stored.url,
       publicId: stored.objectKey,
+      extractedText,
+      ...(extractedText ? { ocrProvider: 'pdf' } : {}),
       panels: [],
       status: 'active',
     });

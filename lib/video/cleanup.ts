@@ -71,19 +71,9 @@ export function keptSegments(cuts: CutBand[] | undefined | null): Segment[] {
 export const keptFraction = (cuts: CutBand[] | undefined | null) =>
   keptSegments(cuts).reduce((s, seg) => s + seg.end - seg.start, 0);
 
-/**
- * Find large uniform gaps (empty space between webtoon panels) and return
- * cut bands that shrink each gap down to a small gutter.
- */
-export async function detectBlankGaps(
-  src: string,
-  iw: number,
-  ih: number,
-  opts: { minGapWidths?: number; keepGutterWidths?: number } = {}
-): Promise<CutBand[]> {
-  const minGap = opts.minGapWidths ?? 0.3; // gap taller than 30% of image width
-  const keep = opts.keepGutterWidths ?? 0.05; // leave a 5%-of-width gutter on each side
-
+/** Row-level analysis shared by the gap/scene detectors — which rows are a
+ *  single flat colour (panel gutters) and what that colour is. */
+async function analyzeRows(src: string, iw: number, ih: number) {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.crossOrigin = 'anonymous';
@@ -119,26 +109,90 @@ export async function detectBlankGaps(
     rowMean[y] = mean;
     blank[y] = deviating <= W * 0.01;
   }
+  return { blank, rowMean, W, H };
+}
 
-  const rowsPerWidth = W; // 1 image-width of height == W rows at this scale
-  const minRows = Math.round(minGap * rowsPerWidth);
-  const keepRows = Math.round(keep * rowsPerWidth);
-  const cuts: CutBand[] = [];
-
+/** Runs of same-colour blank rows ≥ minRows tall, as {top, bottom} row pairs. */
+function gapRuns(blank: boolean[], rowMean: number[], H: number, minRows: number) {
+  const runs: { top: number; bottom: number }[] = [];
   for (let y = 0; y < H; ) {
     if (!blank[y]) {
       y++;
       continue;
     }
     let end = y;
-    // A gap is a run of blank rows of the same colour
     while (end < H && blank[end] && Math.abs(rowMean[end] - rowMean[y]) < 12) end++;
-    if (end - y >= minRows) {
-      const top = y === 0 ? 0 : y + keepRows;
-      const bottom = end === H ? H : end - keepRows;
-      if (bottom > top) cuts.push({ top: top / H, bottom: bottom / H });
-    }
+    if (end - y >= minRows) runs.push({ top: y, bottom: end });
     y = Math.max(end, y + 1);
   }
+  return runs;
+}
+
+/**
+ * Find large uniform gaps (empty space between webtoon panels) and return
+ * cut bands that shrink each gap down to a small gutter.
+ */
+export async function detectBlankGaps(
+  src: string,
+  iw: number,
+  ih: number,
+  opts: { minGapWidths?: number; keepGutterWidths?: number } = {}
+): Promise<CutBand[]> {
+  const minGap = opts.minGapWidths ?? 0.3; // gap taller than 30% of image width
+  const keep = opts.keepGutterWidths ?? 0.05; // leave a 5%-of-width gutter on each side
+
+  const { blank, rowMean, W, H } = await analyzeRows(src, iw, ih);
+  const rowsPerWidth = W; // 1 image-width of height == W rows at this scale
+  const minRows = Math.round(minGap * rowsPerWidth);
+  const keepRows = Math.round(keep * rowsPerWidth);
+  const cuts: CutBand[] = [];
+
+  for (const run of gapRuns(blank, rowMean, H, minRows)) {
+    const top = run.top === 0 ? 0 : run.top + keepRows;
+    const bottom = run.bottom === H ? H : run.bottom - keepRows;
+    if (bottom > top) cuts.push({ top: top / H, bottom: bottom / H });
+  }
   return normalizeCuts(cuts);
+}
+
+/**
+ * Split a tall webtoon page into scene-sized segments at its panel gaps.
+ * Returns kept ranges (fractions of the original image) top → bottom; a
+ * page with no usable gaps yields a single full-image segment. Segments
+ * shorter than ~60% of the image width merge into their neighbour.
+ */
+export async function detectSceneSegments(
+  src: string,
+  iw: number,
+  ih: number,
+  opts: { minGapWidths?: number } = {}
+): Promise<CutBand[]> {
+  const { blank, rowMean, W, H } = await analyzeRows(src, iw, ih);
+  const minRows = Math.round((opts.minGapWidths ?? 0.18) * W);
+  const runs = gapRuns(blank, rowMean, H, minRows);
+
+  // Boundaries sit at gap midpoints, so each scene keeps half the gutter.
+  const segs: { top: number; bottom: number }[] = [];
+  let cursor = 0;
+  for (const r of runs) {
+    const mid = Math.round((r.top + r.bottom) / 2);
+    if (mid > cursor) segs.push({ top: cursor, bottom: mid });
+    cursor = mid;
+  }
+  if (cursor < H) segs.push({ top: cursor, bottom: H });
+  if (segs.length <= 1) return [{ top: 0, bottom: 1 }];
+
+  // Merge slivers (< ~60% of image-width tall) into a neighbour so thin
+  // banner strips / SFX blocks don't become their own scene.
+  const minSeg = Math.round(0.6 * W);
+  const merged: { top: number; bottom: number }[] = [];
+  for (const s of segs) {
+    const last = merged[merged.length - 1];
+    if (last && (last.bottom - last.top < minSeg || s.bottom - s.top < minSeg)) {
+      last.bottom = s.bottom;
+    } else {
+      merged.push({ ...s });
+    }
+  }
+  return merged.map((s) => ({ top: round5(s.top / H), bottom: round5(s.bottom / H) }));
 }

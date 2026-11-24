@@ -21,7 +21,7 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
  *   Legacy: {start,end} regions mean full-width bands; {cutAt} splits in two.
  *
  *   A region's `script` text is stored as the new page's English narration
- *   (`ocrProvider='script'` so the extract stage skips it; translate still runs).
+ *   (`ocrProvider='script'` marks where the text came from; translate still runs).
  *
  * The first part keeps the existing Page doc; the rest are inserted right
  * after it (later page orders shift). Scenes built from the old page are

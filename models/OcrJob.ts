@@ -7,8 +7,8 @@ export interface IOcrJobDoc extends Document {
   seriesTitle: string;
   chapterName: string;
   provider: string;
-  /** Which pipeline stage this job runs: image cleanup, OCR→EN extraction, or EN→HI translation. */
-  stage: 'extract' | 'translate' | 'preprocess';
+  /** Job type — only EN→HI translation remains (page text comes from PDF uploads). */
+  stage: 'translate';
   /** Re-run: replace existing values instead of only filling missing ones. */
   overwriteScenes: boolean;
   status: 'queued' | 'running' | 'done' | 'failed';
@@ -30,8 +30,8 @@ const OcrJobSchema = new Schema<IOcrJobDoc>(
     seriesId: { type: String, default: '' },
     seriesTitle: { type: String, default: '' },
     chapterName: { type: String, default: '' },
-    provider: { type: String, default: 'paddle' },
-    stage: { type: String, enum: ['extract', 'translate', 'preprocess'], default: 'extract' },
+    provider: { type: String, default: 'ai' },
+    stage: { type: String, enum: ['translate'], default: 'translate' },
     overwriteScenes: { type: Boolean, default: false },
     status: { type: String, enum: ['queued', 'running', 'done', 'failed'], default: 'queued', index: true },
     totalPages: { type: Number, default: 0 },
@@ -49,7 +49,7 @@ const OcrJobSchema = new Schema<IOcrJobDoc>(
 const cachedOcrJob = mongoose.models.OcrJob;
 if (
   cachedOcrJob &&
-  !(cachedOcrJob.schema.path('stage') as any)?.enumValues?.includes('preprocess')
+  (cachedOcrJob.schema.path('stage') as any)?.enumValues?.includes('extract')
 ) {
   mongoose.deleteModel('OcrJob');
 }

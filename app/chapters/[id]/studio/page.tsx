@@ -27,7 +27,8 @@ import {
   toVideoSrc,
   TRANSITION_OPTIONS,
 } from '@/lib/video/project';
-import { detectBlankGaps, keptFraction, keptSegments, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
+import { detectBlankGaps, detectSceneSegments, keptFraction, keptSegments, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
+import { splitStoryForSegments } from '@/lib/storySplit';
 import SceneCleanupEditor from '@/components/video/SceneCleanupEditor';
 import { renderVideoToBlob } from '@/lib/video/exportVideo';
 import {
@@ -35,6 +36,7 @@ import {
   Plus,
   Trash2,
   Sparkles,
+  Upload,
   ArrowLeft,
   Loader2,
   Volume2,
@@ -45,7 +47,6 @@ import {
   Layers,
   Eye,
   EyeOff,
-  ScanText,
   Globe,
   Scissors,
   ChevronUp,
@@ -53,7 +54,6 @@ import {
   Smartphone,
   Monitor,
   Video,
-  Play,
   Timer,
   Eraser,
   Languages,
@@ -63,7 +63,6 @@ import {
   ToggleLeft,
   ToggleRight,
   Wand2,
-  ImageIcon,
 } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
@@ -129,9 +128,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     setDefaultTransition(t);
     localStorage.setItem('studio-default-transition', t);
   };
-  const [preprocessingImages, setPreprocessingImages] = useState(false);
-  const [preprocessMessage, setPreprocessMessage] = useState('');
-
   // Status & Audio States
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'unsaved'>('saved');
   const [lastSaved, setLastSaved] = useState<string>('Just now');
@@ -140,17 +136,31 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // OCR Extraction States
-  const [extractingOcr, setExtractingOcr] = useState(false);
+  // Hindi translation states (page text comes from PDF uploads — no OCR engine)
   const [translatingAll, setTranslatingAll] = useState(false);
-  const [ocrTab, setOcrTab] = useState<'extract' | 'translate'>('extract');
   const [ocrSuccessMessage, setOcrSuccessMessage] = useState('');
-  const [ocrProviders, setOcrProviders] = useState<{ id: string; label: string; available: boolean; note: string }[]>([
-    { id: 'paddle', label: 'PaddleOCR (self-hosted)', available: true, note: '' },
-  ]);
-  const [ocrProvider, setOcrProvider] = useState('paddle');
   const [canTranslate, setCanTranslate] = useState(false);
   const [translating, setTranslating] = useState(false);
+
+  // AI story (Ollama/Gemini) + Kokoro voice generation
+  const [generatingStory, setGeneratingStory] = useState(false);
+  const [storingPdf, setStoringPdf] = useState(false);
+  const pdfDocInputRef = useRef<HTMLInputElement | null>(null);
+  const [generatingVoice, setGeneratingVoice] = useState(false);
+  const [aiGenProgress, setAiGenProgress] = useState<{ done: number; total: number } | null>(null);
+  const [aiGenMessage, setAiGenMessage] = useState('');
+  const [kokoroAvailable, setKokoroAvailable] = useState(false);
+  const [kokoroVoices, setKokoroVoices] = useState<{ id: string; label: string }[]>([]);
+  const [ttsLang, setTtsLang] = useState<'en' | 'hi'>(() =>
+    typeof window !== 'undefined' ? (localStorage.getItem('studio-tts-lang') as 'en' | 'hi') || 'hi' : 'hi'
+  );
+  const [ttsVoice, setTtsVoice] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('studio-tts-voice') || '' : ''
+  );
+  // Split tall pages at panel gaps into per-panel scenes when adding to video
+  const [detectScenes, setDetectScenes] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('studio-detect-scenes') !== 'off' : true
+  );
 
   // YouTube Publish Panel
   const [showPublishPanel, setShowPublishPanel] = useState(false);
@@ -185,18 +195,25 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
 
 
 
-  // Configured OCR engines; remember the last chosen one if it is still available
+  // Whether an AI provider is configured for EN→HI translation
   useEffect(() => {
     fetch('/api/ocr-providers')
       .then((r) => r.json())
       .then((d) => {
         if (!d.success) return;
-        setOcrProviders(d.data);
         setCanTranslate(Boolean(d.canTranslate));
-        const saved = localStorage.getItem('studio-ocr-provider');
-        const usable = (p: any) => p.id === saved && p.available;
-        if (saved && d.data.some(usable)) setOcrProvider(saved);
-        else if (d.data[0]) setOcrProvider(d.data[0].id); // fall back to the first provider
+      })
+      .catch(() => {});
+  }, []);
+
+  // Kokoro voices for the TTS picker (empty when the container isn't running)
+  useEffect(() => {
+    fetch('/api/tts/voices')
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d.success) return;
+        setKokoroAvailable(Boolean(d.data.available));
+        setKokoroVoices(d.data.voices || []);
       })
       .catch(() => {});
   }, []);
@@ -415,7 +432,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     </button>
   );
 
-  // Refresh pages + scenes after OCR completes
+  // Refresh pages + scenes after a background job completes
   const refreshOcrResults = async () => {
     const pRes = await fetch(`/api/chapters/${chapterId}/pages`);
     const pData = await pRes.json();
@@ -426,11 +443,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     const freshScenes = sData.success ? sData.data.map(cleanScene) : [];
     if (sData.success) setScenes(freshScenes);
     return { freshPages: pData.success ? pData.data : [], freshScenes };
-  };
-
-  const changeOcrProvider = (p: string) => {
-    setOcrProvider(p);
-    localStorage.setItem('studio-ocr-provider', p);
   };
 
   const handleTranslateToHindi = async () => {
@@ -453,41 +465,166 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     }
   };
 
-  // Preprocess / clean all chapter images before OCR — queued as a background
-  // job; the 5s poller below drives progress and refreshes data when it ends.
-  const handlePreprocessImages = async () => {
-    setPreprocessingImages(true);
-    setPreprocessMessage('Queuing image processing…');
+  /* ---------- AI story (Ollama/Gemini) + Kokoro voice generation ---------- */
+
+  const changeTtsLang = (l: 'en' | 'hi') => {
+    setTtsLang(l);
+    localStorage.setItem('studio-tts-lang', l);
+  };
+  const changeTtsVoice = (v: string) => {
+    setTtsVoice(v);
+    localStorage.setItem('studio-tts-voice', v);
+  };
+
+  const generateStoryForScene = async (scene: any) => {
+    const res = await fetch(`/api/scenes/${scene._id}/story`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Story generation failed');
+    patchScene(scene._id, { narrationHi: data.data.narrationHi });
+  };
+
+  const generateVoiceForScene = async (scene: any) => {
+    const res = await fetch(`/api/scenes/${scene._id}/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang: ttsLang, voice: ttsVoice || undefined }),
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error || 'Voice generation failed');
+    patchScene(scene._id, { audio: data.data.audio, duration: data.data.duration });
+  };
+
+  const handleGenerateStory = async () => {
+    if (!activeScene || generatingStory) return;
+    setGeneratingStory(true);
     try {
-      const res = await fetch(`/api/chapters/${chapterId}/preprocess`, {
+      await generateStoryForScene(activeScene);
+    } catch (e: any) {
+      alert(e.message || 'Story generation failed');
+    } finally {
+      setGeneratingStory(false);
+    }
+  };
+
+  const handleGenerateVoice = async () => {
+    if (!activeScene || generatingVoice) return;
+    setGeneratingVoice(true);
+    try {
+      await generateVoiceForScene(activeScene);
+    } catch (e: any) {
+      alert(e.message || 'Voice generation failed');
+    } finally {
+      setGeneratingVoice(false);
+    }
+  };
+
+  /** Run a per-scene generator over scenes sequentially, with live progress. */
+  const runForScenes = async (targets: any[], fn: (s: any) => Promise<void>) => {
+    setAiGenProgress({ done: 0, total: targets.length });
+    let failed = 0;
+    for (const s of targets) {
+      try {
+        await fn(s);
+      } catch (e: any) {
+        console.warn('Generation failed for scene', s._id, e?.message || e);
+        failed++;
+      }
+      setAiGenProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
+    }
+    setAiGenProgress(null);
+    return targets.length - failed;
+  };
+
+  const runStoryForAll = async (overwrite: boolean) => {
+    if (aiGenProgress || generatingStory) return;
+    // Pages with no embedded text (scanned/CBZ) can't be told scene-by-scene —
+    // read the whole chapter in one AI pass instead.
+    if (pages.length && !pages.some((p) => (p.extractedText || '').trim()) && !pages.some((p) => p.aiStory)) {
+      await runStoryFromPdf(overwrite);
+      return;
+    }
+    const targets = scenes.filter((s) => overwrite || !s.narrationHi?.trim());
+    if (!targets.length) {
+      setAiGenMessage('Every scene already has a story — use "Re-story all" to rewrite.');
+      setTimeout(() => setAiGenMessage(''), 5000);
+      return;
+    }
+    const done = await runForScenes(targets, generateStoryForScene);
+    setAiGenMessage(`Story written for ${done}/${targets.length} scenes`);
+    setTimeout(() => setAiGenMessage(''), 6000);
+  };
+
+  /** Chapters uploaded before PDF storage existed can backfill the source
+   *  document here — Gemini's whole-chapter generation reads it. */
+  const handleStoreChapterPdf = async (file: File) => {
+    setStoringPdf(true);
+    try {
+      const fd = new FormData();
+      fd.append('document', file, file.name);
+      const res = await fetch(`/api/chapters/${chapterId}/document`, { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'PDF storage failed');
+      setChapter(data.data);
+      setAiGenMessage('Chapter PDF stored — whole-chapter stories now work with Gemini');
+      setTimeout(() => setAiGenMessage(''), 6000);
+    } catch (e: any) {
+      alert(e.message || 'PDF storage failed');
+    } finally {
+      setStoringPdf(false);
+    }
+  };
+
+  /** One AI call over the WHOLE chapter — Gemini reads the stored PDF
+   *  visually, Ollama reads the embedded text — returning a cinematic story
+   *  per page. Writes Page.aiStory + matching scene narration. */
+  const runStoryFromPdf = async (overwrite: boolean) => {
+    if (aiGenProgress || generatingStory) return;
+    setGeneratingStory(true);
+    setAiGenMessage('');
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/generate-stories`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // A deliberate click re-cleans every page (failed pages retry via the job).
-        body: JSON.stringify({ overwrite: true }),
+        body: JSON.stringify({ overwrite }),
       });
       const data = await res.json();
-      if (!data.success) {
-        alert(data.error || 'Image processing failed');
-        setPreprocessingImages(false);
-        setPreprocessMessage('');
-        return;
-      }
-      if (data.queued) return; // job poller takes over
-
-      // Synchronous fallback (RabbitMQ unavailable)
-      setPreprocessMessage(
-        `Processed ${data.done ?? 0} images${data.failed ? ` (${data.failed} failed)` : ''}`
+      if (!data.success) throw new Error(data.error || 'Story generation failed');
+      await refreshOcrResults();
+      setAiGenMessage(
+        `Cinematic stories written for ${data.data.stories} pages via ${data.data.provider === 'ollama' ? 'Ollama' : 'Gemini'} ${data.data.scenesUpdated ? ` (${data.data.scenesUpdated} scenes updated)` : ' — now add pages to video to split them into scenes'}` +
+          (data.data.fallbackReason ? ` — fell back: ${data.data.fallbackReason}` : '')
       );
-      const { freshScenes } = await refreshOcrResults();
-      await autoCutBlankGapsAll(freshScenes, true);
-      setTimeout(() => setPreprocessMessage(''), 6000);
-      setPreprocessingImages(false);
-    } catch (err) {
-      console.error(err);
-      alert('Image processing request failed');
-      setPreprocessingImages(false);
-      setPreprocessMessage('');
+      setTimeout(() => setAiGenMessage(''), 6000);
+    } catch (e: any) {
+      alert(e.message || 'Story generation failed');
+    } finally {
+      setGeneratingStory(false);
     }
+  };
+
+  const runVoicesForAll = async (overwrite: boolean) => {
+    if (aiGenProgress || generatingVoice) return;
+    const speakable = scenes.filter((s) => (ttsLang === 'hi' ? s.narrationHi : s.narration)?.trim());
+    const targets = speakable.filter((s) => overwrite || !s.audio?.url);
+    if (!speakable.length) {
+      setAiGenMessage(
+        `No ${ttsLang === 'hi' ? 'Hindi' : 'English'} narration to speak yet — generate the story first.`
+      );
+      setTimeout(() => setAiGenMessage(''), 5000);
+      return;
+    }
+    if (!targets.length) {
+      setAiGenMessage('Every scene already has audio — use "Re-voice all" to regenerate.');
+      setTimeout(() => setAiGenMessage(''), 5000);
+      return;
+    }
+    const done = await runForScenes(targets, generateVoiceForScene);
+    setAiGenMessage(`Voice generated for ${done}/${targets.length} scenes`);
+    setTimeout(() => setAiGenMessage(''), 6000);
   };
 
   /* ---------- Page ops: split, reorder, insert ---------- */
@@ -584,54 +721,22 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     }
   };
 
-  // Run the whole pipeline with one click: preprocess → extract → translate.
-  // Jobs land on the shared queue whose worker runs one at a time, so they
-  // execute back-to-back; the 5s poller reports each stage's progress.
-  const handleRunPipeline = async () => {
-    setOcrSuccessMessage('Queuing pipeline…');
-    try {
-      const res = await fetch(`/api/chapters/${chapterId}/pipeline`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const data = await res.json();
-      if (!data.success) {
-        alert(data.error || 'Failed to start pipeline');
-        setOcrSuccessMessage('');
-        return;
-      }
-      if (typeof data.queued === 'number' && data.queued > 0) return; // poller drives progress
-      if (data.queued === true) return;
-
-      // Synchronous fallback (RabbitMQ unavailable)
-      await refreshOcrResults();
-      setOcrSuccessMessage('Pipeline finished');
-      setTimeout(() => setOcrSuccessMessage(''), 6000);
-    } catch (err) {
-      console.error(err);
-      alert('Pipeline request failed');
-      setOcrSuccessMessage('');
-    }
-  };
-
-  // Text pipeline: 'extract' = OCR→EN, 'translate' = EN→HI. Both run as queued
-  // background jobs; the 5s poller reports progress and handles completion.
-  // Pending pages are skipped server-side — a re-run continues where it left off.
-  const runOcrStage = async (stage: 'extract' | 'translate', overwrite: boolean) => {
-    const setBusy = stage === 'extract' ? setExtractingOcr : setTranslatingAll;
-    setBusy(true);
+  // EN→HI translation runs as a queued background job; the 5s poller reports
+  // progress and handles completion. Pending pages are skipped server-side —
+  // a re-run continues where it left off.
+  const runTranslateAll = async (overwrite: boolean) => {
+    setTranslatingAll(true);
     setOcrSuccessMessage('');
     try {
-      const res = await fetch(`/api/chapters/${chapterId}/${stage === 'extract' ? 'extract-ocr' : 'translate-text'}`, {
+      const res = await fetch(`/api/chapters/${chapterId}/translate-text`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: ocrProvider, overwrite }),
+        body: JSON.stringify({ overwrite }),
       });
       const data = await res.json();
       if (!data.success) {
-        alert(data.error || (stage === 'extract' ? 'OCR extraction failed' : 'Translation failed'));
-        setBusy(false);
+        alert(data.error || 'Translation failed');
+        setTranslatingAll(false);
         return;
       }
 
@@ -639,29 +744,22 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
 
       // Synchronous fallback (RabbitMQ unavailable)
       await refreshOcrResults();
-      setOcrSuccessMessage(
-        stage === 'extract'
-          ? `OCR extracted text for ${data.done ?? 0} pages!`
-          : `Translated ${data.done ?? 0} pages to Hindi!`
-      );
+      setOcrSuccessMessage(`Translated ${data.done ?? 0} pages to Hindi!`);
       setTimeout(() => setOcrSuccessMessage(''), 6000);
-      setBusy(false);
+      setTranslatingAll(false);
     } catch (err) {
       console.error(err);
-      alert(stage === 'extract' ? 'OCR extraction request failed' : 'Translation request failed');
-      setBusy(false);
+      alert('Translation request failed');
+      setTranslatingAll(false);
     }
   };
 
-  // Every 5s: check this chapter's pipeline jobs (preprocess / extract /
-  // translate). Drives the busy spinners + progress line, refreshes pages and
-  // scenes when a stage finishes, and reattaches to in-flight work after a
-  // reload since job state lives in MongoDB.
+  // Every 5s: check this chapter's translate jobs. Drives the busy spinner +
+  // progress line, refreshes pages and scenes when a job finishes, and
+  // reattaches to in-flight work after a reload since job state lives in MongoDB.
   const jobStatesRef = useRef<Map<string, string> | null>(null);
   useEffect(() => {
     let alive = true;
-    const stageLabel = (st: string) =>
-      st === 'extract' ? 'OCR' : st === 'translate' ? 'Translate' : 'Processing images';
 
     const tick = async () => {
       try {
@@ -672,59 +770,36 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         const jobs: any[] = data.data || [];
         const prev = jobStatesRef.current;
         const next = new Map<string, string>();
-        const active: Record<string, any> = {};
         const completions: any[] = [];
+        let activeJob: any = null;
 
         for (const j of jobs) {
           next.set(j.jobId, j.status);
-          const st = j.stage || 'extract';
           if (j.status === 'queued' || j.status === 'running') {
-            if (!active[st]) active[st] = j;
+            if (!activeJob) activeJob = j;
           } else if (prev && prev.has(j.jobId) && prev.get(j.jobId) !== j.status) {
             completions.push(j); // status changed to done/failed since last tick
           }
         }
         jobStatesRef.current = next;
 
-        setExtractingOcr(!!active.extract);
-        setTranslatingAll(!!active.translate);
-        setPreprocessingImages(!!active.preprocess);
-        if (active.extract) setOcrTab('extract');
-        else if (active.translate) setOcrTab('translate');
-
-        if (Object.keys(active).length) {
-          const line = Object.entries(active)
-            .map(([st, j]) =>
-              j.status === 'queued'
-                ? `${stageLabel(st)} queued (${j.totalPages ?? '?'} pages)…`
-                : `${stageLabel(st)}: ${j.donePages}/${j.totalPages ?? '?'} pages…`
-            )
-            .join('  •  ');
-          setOcrSuccessMessage(line);
-          if (active.preprocess) setPreprocessMessage(line);
+        setTranslatingAll(!!activeJob);
+        if (activeJob) {
+          setOcrSuccessMessage(
+            activeJob.status === 'queued'
+              ? `Translate queued (${activeJob.totalPages ?? '?'} pages)…`
+              : `Translate: ${activeJob.donePages}/${activeJob.totalPages ?? '?'} pages…`
+          );
         }
 
         for (const j of completions) {
-          const st = j.stage || 'extract';
-          const { freshScenes } = await refreshOcrResults();
-          if (st === 'preprocess') {
-            setPreprocessMessage(
-              j.status === 'done'
-                ? `Processed ${j.donePages}/${j.totalPages} images${j.failedOrders?.length ? ` (${j.failedOrders.length} failed)` : ''}`
-                : `Image processing failed for ${j.failedOrders?.length || 0} page(s)`
-            );
-            await autoCutBlankGapsAll(freshScenes, true);
-            setTimeout(() => setPreprocessMessage(''), 6000);
-          } else {
-            setOcrSuccessMessage(
-              j.status === 'done'
-                ? st === 'extract'
-                  ? `OCR extracted text for ${j.donePages} pages!`
-                  : `Translated ${j.donePages} pages to Hindi!`
-                : `${stageLabel(st)} failed for ${j.failedOrders?.length || 0} page(s) — retry from dashboard.`
-            );
-            setTimeout(() => setOcrSuccessMessage(''), 6000);
-          }
+          await refreshOcrResults();
+          setOcrSuccessMessage(
+            j.status === 'done'
+              ? `Translated ${j.donePages} pages to Hindi!`
+              : `Translate failed for ${j.failedOrders?.length || 0} page(s) — retry from dashboard.`
+          );
+          setTimeout(() => setOcrSuccessMessage(''), 6000);
         }
       } catch {}
     };
@@ -739,7 +814,9 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapterId]);
 
-  // Add pages as full webtoon scenes: read-mode camera scrolling top → bottom, OCR text as narration
+  // Add pages as scenes. Tall webtoon pages are split at their panel gaps
+  // (detectSceneSegments) so every detected panel becomes its own scene via
+  // cut bands; the page's Hindi AI story is distributed across them.
   const addPagesAsScenes = async (pageList: any[]) => {
     if (pageList.length === 0) return;
     setBatchAdding(true);
@@ -748,7 +825,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       const created: any[] = [];
       for (let i = 0; i < ordered.length; i++) {
         const page = ordered[i];
-        setAddProgress(`Adding page ${i + 1}/${ordered.length}…`);
         const image = pageImage(page);
         let size: { width: number; height: number };
         try {
@@ -757,31 +833,59 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           console.warn(`Skipping page ${page.order}: image failed to load`);
           continue;
         }
-        const res = await fetch('/api/scenes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chapterId,
-            pageId: page._id,
-            order: nextOrder(created.length),
-            title: `Page ${page.order}`,
-            narration: page.extractedText || '',
-            narrationHi: page.extractedTextHi || '',
-            dialogue: '',
-            // Static full-page scenes don't need scroll-length durations — cap at 6s
-            duration: Math.min(defaultDurationSeconds(aspect, size.width, size.height), 6),
-            image,
-            imageWidth: size.width,
-            imageHeight: size.height,
-            camera: defaultCamera(aspect, size.width, size.height),
-            effects: 'none',
-            visualEffect: 'none',
-            transition: defaultTransition,
-            zoom: 1,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) created.push(cleanScene(data.data));
+
+        let segments = [{ top: 0, bottom: 1 }];
+        if (detectScenes && size.height > size.width * 1.4) {
+          setAddProgress(`Page ${i + 1}/${ordered.length}: detecting scenes…`);
+          try {
+            const found = await detectSceneSegments(toVideoSrc(image), size.width, size.height);
+            if (found.length > 1) segments = found;
+          } catch {
+            // detection is best-effort — fall back to a single full-page scene
+          }
+        }
+        const storyParts = splitStoryForSegments(
+          page.aiStory || page.extractedTextHi || '',
+          segments.map((s) => s.bottom - s.top)
+        );
+
+        for (let k = 0; k < segments.length; k++) {
+          const seg = segments[k];
+          setAddProgress(
+            `Adding page ${i + 1}/${ordered.length}${segments.length > 1 ? ` — scene ${k + 1}/${segments.length}` : ''}…`
+          );
+          const effH = size.height * (seg.bottom - seg.top);
+          const cuts = normalizeCuts([
+            ...(seg.top > 0.0005 ? [{ top: 0, bottom: seg.top }] : []),
+            ...(seg.bottom < 0.9995 ? [{ top: seg.bottom, bottom: 1 }] : []),
+          ]);
+          const res = await fetch('/api/scenes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chapterId,
+              pageId: page._id,
+              order: nextOrder(created.length),
+              title: segments.length > 1 ? `Page ${page.order} · S${k + 1}` : `Page ${page.order}`,
+              narration: '',
+              narrationHi: storyParts[k] || '',
+              dialogue: '',
+              // Static scenes don't need scroll-length durations — cap at 6s
+              duration: Math.min(defaultDurationSeconds(aspect, size.width, effH), 6),
+              image,
+              imageWidth: size.width,
+              imageHeight: size.height,
+              cuts,
+              camera: defaultCamera(aspect, size.width, effH),
+              effects: 'none',
+              visualEffect: 'none',
+              transition: defaultTransition,
+              zoom: 1,
+            }),
+          });
+          const data = await res.json();
+          if (data.success) created.push(cleanScene(data.data));
+        }
       }
       setScenes((prev) => [...prev, ...created]);
       if (created.length > 0 && !activeSceneId) setActiveSceneId(created[0]._id);
@@ -1043,13 +1147,15 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             Math.max(1, videoProps.scenes[activeVideoIdx].durationInFrames - 1)
         )
       : null;
-  const selectedProviderInfo = ocrProviders.find((p) => p.id === ocrProvider);
-  // Pipeline progress — derived from page fields, so counts are correct after a reload.
-  // A page counts as extracted once OCR ran on it (ocrProvider set), even if it had no text.
-  const pendingExtract = pages.filter((p) => !p.ocrProvider).length;
-  const translatableCount = pages.filter((p) => (p.extractedText || '').trim()).length;
+  // Translate progress — derived from page fields, so counts are correct after a reload.
+  // Stage gating: 1) chapter story on every page → 2) scenes detected + added → 3) voice
+  const pagesWithStory = pages.filter((p) => p.aiStory?.trim()).length;
+  const stage1Done = pages.length > 0 && pagesWithStory === pages.length;
+  const scenesWithStory = scenes.filter((s) => s.narrationHi?.trim()).length;
+  const storyDone = scenes.length > 0 && scenesWithStory === scenes.length;
+  const translatableCount = pages.filter((p) => ((p.aiStory || p.extractedText) || '').trim()).length;
   const pendingTranslate = pages.filter(
-    (p) => (p.extractedText || '').trim() && !(p.extractedTextHi || '').trim()
+    (p) => ((p.aiStory || p.extractedText) || '').trim() && !(p.extractedTextHi || '').trim()
   ).length;
   const activeCleanupCount = (activeScene?.cuts?.length || 0) + (activeScene?.hideBoxes?.length || 0);
   const cameraFxValue = ['none', 'shake', 'pulse', 'float', 'heartbeat', 'zoom-pulse', 'breathe'].includes(activeScene?.effects) ? activeScene.effects : 'none';
@@ -1290,159 +1396,72 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             </div>
 
             <div className="mb-3 space-y-2">
-              {/* Step 0: Process images (clean before OCR) */}
-              <button
-                type="button"
-                onClick={handlePreprocessImages}
-                disabled={preprocessingImages || pages.length === 0}
-                className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                title="Clean all page images: denoise, enhance contrast, remove watermarks, sharpen text. Run this BEFORE OCR for best results."
-              >
-                {preprocessingImages ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
-                )}
-                <span>{preprocessingImages ? preprocessMessage || 'Processing...' : '0. Process Images (Clean)'}</span>
-              </button>
-              {preprocessMessage && !preprocessingImages && (
-                <div className="p-2 bg-cyan-950/60 border border-cyan-800/80 rounded-xl text-[11px] text-cyan-300 text-center animate-fade-in">
-                  {preprocessMessage}
-                </div>
-              )}
-
-              {/* One click runs everything — jobs execute one-by-one on the queue */}
-              <button
-                type="button"
-                onClick={handleRunPipeline}
-                disabled={extractingOcr || translatingAll || preprocessingImages || pages.length === 0}
-                className="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl flex items-center justify-center space-x-2 shadow-lg transition-all disabled:opacity-50"
-                title="Queue Process Images → Extract Text → Translate, run one after another"
-              >
-                {extractingOcr || translatingAll || preprocessingImages ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
-                <span>Run All: Clean → OCR → Hindi</span>
-              </button>
-
-              {/* Text pipeline — Extract (OCR→EN) and Translate (EN→HI) as separate resumable stages */}
-              <div className="grid grid-cols-2 gap-1 bg-neutral-950 border border-neutral-800 rounded-lg p-1">
-                {(['extract', 'translate'] as const).map((tab) => {
-                  const pending = tab === 'extract' ? pendingExtract : pendingTranslate;
-                  const active = ocrTab === tab;
-                  const busy = tab === 'extract' ? extractingOcr : translatingAll;
-                  return (
+              {/* 5. AI story (Ollama/Gemini) + Kokoro voiceovers for all scenes */}
+              <div className="border border-neutral-800 rounded-xl p-2.5 space-y-2 bg-neutral-950/60">
+                <p className="text-[10px] font-semibold text-neutral-400 uppercase">
+                  1. Chapter Story (Hindi) {stage1Done ? '✓' : `(${pagesWithStory}/${pages.length} pages)`}
+                </p>
+                {chapter && !/\.pdf$/i.test(chapter.originalCbz?.objectKey || '') && (
+                  <div className="bg-amber-950/40 border border-amber-700/40 rounded-xl p-2.5 space-y-1.5">
+                    <p className="text-[10px] text-amber-300/90 leading-snug">
+                      No chapter PDF stored — Gemini needs it for whole-chapter stories. Upload it once:
+                    </p>
                     <button
-                      key={tab}
                       type="button"
-                      onClick={() => setOcrTab(tab)}
-                      className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center space-x-1 transition-colors ${
-                        active ? 'bg-neutral-800 text-white' : 'text-neutral-500 hover:text-neutral-300'
-                      }`}
+                      onClick={() => pdfDocInputRef.current?.click()}
+                      disabled={storingPdf}
+                      className="w-full bg-amber-600/80 hover:bg-amber-500 text-white text-[11px] font-bold py-1.5 px-3 rounded-lg flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
                     >
-                      <span>{tab === 'extract' ? '1. Extract' : '2. Translate'}</span>
-                      {busy ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-indigo-400" />
-                      ) : pending > 0 ? (
-                        <span className="text-[9px] px-1 rounded bg-amber-600/30 text-amber-300 font-bold">
-                          {pending} left
-                        </span>
-                      ) : (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      )}
+                      {storingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{storingPdf ? 'Storing…' : 'Store chapter PDF'}</span>
                     </button>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] text-neutral-500">
-                {ocrTab === 'extract'
-                  ? `${pendingExtract} of ${pages.length} page(s) pending OCR`
-                  : `${pendingTranslate} of ${translatableCount} page(s) with text pending translation`}
+                  </div>
+                )}
+                <input
+                  ref={pdfDocInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleStoreChapterPdf(f);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="space-y-2">
+              {/* Optional: translate raw page text EN → HI */}
+              <p className="text-[10px] text-neutral-500">Optional — 
+                {pendingTranslate} of {translatableCount} page(s) with text pending translation
               </p>
-
-              {ocrTab === 'extract' ? (
-                <>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-neutral-400 uppercase mb-1">OCR Provider</label>
-                    <select
-                      value={ocrProvider}
-                      onChange={(e) => changeOcrProvider(e.target.value)}
-                      className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
-                    >
-                      {ocrProviders.map((p) => (
-                        <option key={p.id} value={p.id} disabled={!p.available}>
-                          {p.label}
-                          {p.available ? '' : ' — not configured'}
-                        </option>
-                      ))}
-                    </select>
-                    {selectedProviderInfo && (
-                      <p className="text-[10px] text-neutral-500 mt-1">{selectedProviderInfo.note}</p>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => runOcrStage('extract', false)}
-                      disabled={extractingOcr || pages.length === 0}
-                      className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                      title="Run OCR on pending pages and extract English text"
-                    >
-                      {extractingOcr ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <ScanText className="w-3.5 h-3.5 text-purple-400" />
-                      )}
-                      <span>Extract Text</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (confirm('Re-extract ALL pages with the selected provider and REPLACE existing English narration?'))
-                          runOcrStage('extract', true);
-                      }}
-                      disabled={extractingOcr || pages.length === 0}
-                      className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                      title="Run OCR again on every page and overwrite extracted text"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Re-extract</span>
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => runOcrStage('translate', false)}
-                    disabled={translatingAll || translatableCount === 0}
-                    className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                    title="Translate extracted English text to Hindi (pending pages only)"
-                  >
-                    {translatingAll ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Languages className="w-3.5 h-3.5 text-cyan-400" />
-                    )}
-                    <span>Translate to Hindi</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (confirm('Re-translate ALL extracted pages and REPLACE existing Hindi narration?'))
-                        runOcrStage('translate', true);
-                    }}
-                    disabled={translatingAll || translatableCount === 0}
-                    className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                    title="Translate every page again and overwrite Hindi text"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Re-translate</span>
-                  </button>
-                </div>
-              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => runTranslateAll(false)}
+                  disabled={translatingAll || translatableCount === 0}
+                  className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                  title="Translate page text to Hindi with the active AI provider (pending pages only)"
+                >
+                  {translatingAll ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Languages className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span>Translate text to Hindi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm('Re-translate ALL pages and REPLACE existing Hindi narration?'))
+                      runTranslateAll(true);
+                  }}
+                  disabled={translatingAll || translatableCount === 0}
+                  className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                  title="Translate every page again and overwrite Hindi text"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Re-translate</span>
+                </button>
+              </div>
 
               {ocrSuccessMessage && (
                 <div className="p-2 bg-emerald-950/60 border border-emerald-800/80 rounded-xl text-[11px] text-emerald-300 text-center animate-fade-in">
@@ -1450,10 +1469,32 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 </div>
               )}
 
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!stage1Done || confirm('Regenerate the story for ALL pages and REPLACE existing narration?')) runStoryFromPdf(true);
+                  }}
+                  disabled={!!aiGenProgress || generatingStory || pages.length === 0}
+                  className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center space-x-2 shadow-lg transition-all disabled:opacity-50"
+                  title="Send the ENTIRE chapter PDF to Gemini (reads the pages visually) or Ollama (embedded text) — one call writes a cinematic story for every scene"
+                >
+                  {generatingStory ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>{generatingStory ? 'Reading chapter & writing story…' : stage1Done ? 'Regenerate chapter story (AI)' : 'Story from whole chapter (AI)'}</span>
+                </button>
+              </div>
+              <div className={`space-y-2 ${stage1Done ? '' : 'opacity-50 pointer-events-none'}`}>
+                <p className="text-[10px] font-semibold text-neutral-400 uppercase">
+                  2. Detect Scenes + Add Pages {scenes.length > 0 ? '✓' : !stage1Done ? '🔒 write the chapter story first' : ''}
+                </p>
               <button
                 type="button"
                 onClick={() => addPagesAsScenes(selectedPageIds.length > 0 ? pages.filter((p) => selectedPageIds.includes(p._id)) : pages)}
-                disabled={batchAdding || pages.length === 0}
+                disabled={batchAdding || pages.length === 0 || !stage1Done}
                 className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold py-2.5 px-4 rounded-xl flex items-center justify-center space-x-2 shadow-lg transition-all disabled:opacity-50"
               >
                 {batchAdding ? (
@@ -1466,12 +1507,24 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     <Video className="w-4 h-4" />
                     <span>
                       {selectedPageIds.length > 0
-                        ? `4. Add Selected (${selectedPageIds.length}) to Video`
-                        : `4. Add All Pages to Video (${pages.length})`}
+                        ? `2. Add Selected (${selectedPageIds.length}) to Video`
+                        : `2. Add All Pages to Video (${pages.length})`}
                     </span>
                   </>
                 )}
               </button>
+              <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={detectScenes}
+                  onChange={(e) => {
+                    setDetectScenes(e.target.checked);
+                    localStorage.setItem('studio-detect-scenes', e.target.checked ? 'on' : 'off');
+                  }}
+                  className="accent-indigo-500"
+                />
+                Split tall pages into detected scenes
+              </label>
               <div>
                 <label className="block text-[10px] font-semibold text-neutral-400 uppercase mb-1">
                   New Scene Transition
@@ -1489,6 +1542,76 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                   Applied to every scene you add — change any scene afterwards in its editor.
                 </p>
               </div>
+
+              </div>
+              <div className={`border border-neutral-800 rounded-xl p-2.5 space-y-2 bg-neutral-950/60 ${storyDone ? '' : 'opacity-50 pointer-events-none'}`}>
+                <p className="text-[10px] font-semibold text-neutral-400 uppercase">
+                  3. Voice {storyDone ? '' : '🔒 add scenes with story first'}
+                </p>
+                <div className="flex gap-2">
+                  <select
+                    value={ttsLang}
+                    onChange={(e) => changeTtsLang(e.target.value === 'hi' ? 'hi' : 'en')}
+                    className="w-16 bg-neutral-950 border border-neutral-800 rounded-lg px-1.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    title="Narration language to speak"
+                  >
+                    <option value="en">EN</option>
+                    <option value="hi">HI</option>
+                  </select>
+                  <select
+                    value={ttsVoice}
+                    onChange={(e) => changeTtsVoice(e.target.value)}
+                    className="flex-1 min-w-0 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    title="Kokoro voice"
+                  >
+                    <option value="">Auto voice ({ttsLang === 'hi' ? 'hf_alpha' : 'af_heart'})</option>
+                    {kokoroVoices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runVoicesForAll(false)}
+                    disabled={!!aiGenProgress || !storyDone || !kokoroAvailable}
+                    className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                    title={
+                      kokoroAvailable
+                        ? `Kokoro TTS for scenes without audio (speaks the ${ttsLang === 'hi' ? 'Hindi' : 'English'} narration)`
+                        : 'Kokoro TTS container not reachable — run docker compose up -d'
+                    }
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Voices (missing)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (confirm('Regenerate Kokoro voiceover for ALL scenes and REPLACE existing audio?'))
+                        runVoicesForAll(true);
+                    }}
+                    disabled={!!aiGenProgress || !storyDone || !kokoroAvailable}
+                    className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                    title="Re-generate voiceover for every scene"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Re-voice all</span>
+                  </button>
+                </div>
+                {aiGenProgress && (
+                  <p className="text-[10px] text-indigo-300 text-center">
+                    Generating… {aiGenProgress.done}/{aiGenProgress.total}
+                  </p>
+                )}
+                {aiGenMessage && (
+                  <div className="p-2 bg-emerald-950/60 border border-emerald-800/80 rounded-xl text-[11px] text-emerald-300 text-center animate-fade-in">
+                    ✓ {aiGenMessage}
+                  </div>
+                )}
+              </div>
               <Link
                 href={`/chapters/${chapterId}/split`}
                 className="w-full bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-neutral-200 text-xs font-bold py-2 rounded-xl flex items-center justify-center space-x-1.5 transition-colors"
@@ -1497,7 +1620,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 <span>Open Page Splitter</span>
               </Link>
               <p className="text-[10px] text-neutral-500 leading-relaxed">
-                Pages are added in reading order as full webtoon scenes that scroll top → bottom, with OCR text as
+                Pages are added in reading order as full webtoon scenes that scroll top → bottom, with page text as
                 narration. Adjust the camera, cut scenes at the playhead, and add effects in the editor.
               </p>
             </div>
@@ -1506,7 +1629,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             <div className="grid grid-cols-3 gap-2 overflow-y-auto max-h-[360px] pr-1">
               {pages.map((page, idx) => {
                 const isSelected = selectedPageIds.includes(page._id);
-                const hasOcr = Boolean(page.extractedText && page.extractedText.trim().length > 0);
+                const hasText = Boolean((page.aiStory || page.extractedText || '').trim());
                 return (
                   <div
                     key={page._id}
@@ -1533,16 +1656,16 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                       )}
                     </div>
 
-                    {/* OCR Indicator Badge */}
-                    {hasOcr && (
+                    {/* Text indicator badge (page carries embedded/PDF text) */}
+                    {hasText && (
                       <div
-                        title={`${page.ocrProvider || 'OCR'} • EN: ${page.extractedText.slice(0, 100)}…${
+                        title={`${page.ocrProvider || 'pdf'} • EN: ${(page.aiStory || page.extractedText || '').slice(0, 100)}…${
                           page.extractedTextHi ? `\nHI: ${page.extractedTextHi.slice(0, 100)}…` : ''
                         }`}
                         className="absolute top-1 right-1 z-10 bg-purple-600/90 text-white rounded px-1 py-0.5 text-[8px] font-bold shadow flex items-center space-x-0.5"
                       >
                         <Sparkles className="w-2 h-2" />
-                        <span>OCR</span>
+                        <span>TXT</span>
                       </div>
                     )}
 
@@ -2013,16 +2136,32 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[11px] font-semibold text-neutral-400 uppercase">Narration — हिन्दी (Hindi)</label>
-                    <button
-                      type="button"
-                      onClick={handleTranslateToHindi}
-                      disabled={translating || !activeScene.narration?.trim() || !canTranslate}
-                      className="text-[10px] text-indigo-400 hover:text-indigo-300 disabled:opacity-40 flex items-center space-x-1"
-                      title={canTranslate ? 'Translate the English narration to Hindi' : 'OCR server /translate endpoint unreachable'}
-                    >
-                      {translating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Languages className="w-3 h-3" />}
-                      <span>Translate EN → HI</span>
-                    </button>
+                    <div className="flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={handleGenerateStory}
+                        disabled={generatingStory}
+                        className="text-[10px] text-indigo-400 hover:text-indigo-300 disabled:opacity-40 flex items-center space-x-1"
+                        title="Write this scene's Hindi narration with AI (Ollama/Gemini) from the page's text"
+                      >
+                        {generatingStory ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span>AI story</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTranslateToHindi}
+                        disabled={translating || !activeScene.narration?.trim() || !canTranslate}
+                        className="text-[10px] text-indigo-400 hover:text-indigo-300 disabled:opacity-40 flex items-center space-x-1"
+                        title={canTranslate ? 'Translate the English narration to Hindi' : 'No AI provider configured — see /settings'}
+                      >
+                        {translating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Languages className="w-3 h-3" />}
+                        <span>Translate EN → HI</span>
+                      </button>
+                    </div>
                   </div>
                   <textarea
                     value={activeScene.narrationHi || ''}
@@ -2037,6 +2176,55 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               {/* Audio Upload & Microphone Voiceover */}
               <section>
                 <label className="block text-[11px] font-semibold text-neutral-400 uppercase mb-1">Scene Audio (Voiceover)</label>
+                <div className="flex items-center space-x-2 mb-2">
+                  <button
+                    type="button"
+                    onClick={handleGenerateVoice}
+                    disabled={
+                      generatingVoice ||
+                      !storyDone ||
+                      !kokoroAvailable ||
+                      !(ttsLang === 'hi' ? activeScene.narrationHi : activeScene.narration)?.trim()
+                    }
+                    className="bg-indigo-600 hover:bg-indigo-500 disabled:hover:bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center space-x-2 transition-colors disabled:opacity-40 flex-shrink-0"
+                    title={
+                      !storyDone
+                        ? 'Add scenes with Hindi story first'
+                        : !kokoroAvailable
+                        ? 'Kokoro TTS container not reachable — run docker compose up -d'
+                        : `Speak the ${ttsLang === 'hi' ? 'Hindi' : 'English'} narration with Kokoro`
+                    }
+                  >
+                    {generatingVoice ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{generatingVoice ? 'Generating…' : 'Generate Voice'}</span>
+                  </button>
+                  <select
+                    value={ttsLang}
+                    onChange={(e) => changeTtsLang(e.target.value === 'hi' ? 'hi' : 'en')}
+                    className="w-14 flex-shrink-0 bg-neutral-950 border border-neutral-800 rounded-lg px-1.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    title="Narration language to speak"
+                  >
+                    <option value="en">EN</option>
+                    <option value="hi">HI</option>
+                  </select>
+                  <select
+                    value={ttsVoice}
+                    onChange={(e) => changeTtsVoice(e.target.value)}
+                    className="flex-1 min-w-0 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    title="Kokoro voice"
+                  >
+                    <option value="">Auto ({ttsLang === 'hi' ? 'hf_alpha' : 'af_heart'})</option>
+                    {kokoroVoices.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <input
                   type="file"
                   accept="audio/*"

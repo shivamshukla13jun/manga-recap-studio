@@ -444,7 +444,7 @@ export default function PageSplitterPage({ params }: { params: Promise<{ id: str
           <p className="text-[9px] text-neutral-600 leading-snug">
             Crops are extracted at full resolution and saved lossless — no quality drop. Edges auto-snap to blank
             gutters. Marked parts replace the page in order; unmarked parts are discarded. Scripts attach as English
-            narration (extract stage skips them; translate still runs).
+            narration (translate still runs on them).
           </p>
         </aside>
       </div>

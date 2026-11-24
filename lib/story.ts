@@ -1,0 +1,242 @@
+/**
+ * AI story generation — writes the spoken narration for a scene.
+ *
+ * Goes through generateAIText (lib/ai.ts), so only the two configured
+ * providers are ever used: the active one picked at /settings (gemini or
+ * ollama) first, the other as fallback. No other AI service is involved.
+ */
+
+import { generateAIText, getAiProvider } from '@/lib/ai';
+import { generateWithGeminiPdf } from '@/lib/gemini';
+import { generateWithOllama } from '@/lib/ollama';
+import { translateText } from '@/lib/translate';
+
+/** True when the text actually contains Devanagari — small models sometimes
+ *  ignore the "write in Hindi" instruction and answer in English. */
+const looksHindi = (t: string) => /[ऀ-ॿ]/.test(t);
+
+/** Guarantee Hindi output — translate when the story came back in English. */
+async function ensureHindi(text: string): Promise<string> {
+  if (looksHindi(text)) return text;
+  try {
+    const hi = (await translateText(text, 'hi')).trim();
+    return hi || text;
+  } catch {
+    return text;
+  }
+}
+
+export { splitStoryForSegments } from '@/lib/storySplit';
+
+export interface SceneStoryContext {
+  seriesTitle?: string;
+  chapterTitle?: string;
+  chapterNumber?: number;
+  sceneTitle?: string;
+  /** Raw OCR text extracted from the page this scene shows. */
+  ocrText?: string;
+  /** Existing narration — when present the task is a rewrite/improve. */
+  existingNarration?: string;
+  /** Previous scenes' narration, in order — keeps the voice consistent. */
+  previousNarrations?: string[];
+  /** Extra user instruction, e.g. "make it more dramatic". */
+  instruction?: string;
+}
+
+/** Strip wrapping quotes / labels small models like to add. */
+function cleanNarration(text: string): string {
+  let out = text.trim();
+  out = out.replace(/^(narration|narrator|voiceover|scene|script)\s*[:\-–]\s*/i, '');
+  out = out.trim();
+  if (out.length > 2 && out.startsWith('"') && out.endsWith('"')) out = out.slice(1, -1).trim();
+  return out;
+}
+
+export async function generateSceneStory(ctx: SceneStoryContext): Promise<string> {
+  const source = (ctx.ocrText || '').trim();
+  const existing = (ctx.existingNarration || '').trim();
+  if (!source && !existing) {
+    throw new Error('Nothing to base the story on — upload a PDF with embedded text first');
+  }
+
+  const lines: string[] = [
+    'You write cinematic scene-by-scene explanations for an animated webtoon video — a narrator reads them aloud while each comic page is shown.',
+  ];
+
+  if (ctx.seriesTitle) {
+    lines.push(`Series: "${ctx.seriesTitle}" — Chapter ${ctx.chapterNumber ?? ''} "${ctx.chapterTitle || ''}"`.trim());
+  }
+
+  const prev = (ctx.previousNarrations || []).filter(Boolean);
+  if (prev.length) {
+    lines.push('', 'Narration of the previous scene(s), for continuity:');
+    prev.forEach((p) => lines.push(`- ${p}`));
+  }
+
+  if (source) {
+    lines.push('', 'Text extracted from this comic page (dialogue and captions):', '"""', source, '"""');
+  }
+  if (existing && !source) {
+    lines.push('', 'Current narration draft to rewrite:', '"""', existing, '"""');
+  }
+
+  lines.push(
+    '',
+    source
+      ? 'Task: explain this scene cinematically, like a film director narrating the shot. One voiceover paragraph (2-4 sentences, ~40-70 words): set the mood, describe the action and what is at stake, and keep character dialogue as short quoted lines. Do not mention panels, pages, OCR, or formatting.'
+      : 'Task: rewrite the draft into a tighter cinematic explanation (2-4 sentences): mood, action, stakes, quoted dialogue.',
+  );
+  if (ctx.instruction?.trim()) lines.push(`Extra instruction: ${ctx.instruction.trim()}`);
+  lines.push(
+    'Write the narration in HINDI (Devanagari script) — natural spoken Hindi, no English words except unavoidable names.',
+    'Output ONLY the narration text — no labels, no markdown, no preamble.'
+  );
+
+  const text = cleanNarration(await generateAIText(lines.join('\n')));
+  if (!text) throw new Error('AI provider returned an empty story');
+  return ensureHindi(text);
+}
+
+/* ------------------------------------------------------------------ */
+/* Whole-chapter stories — one AI call produces a cinematic story for   */
+/* every page at once. Gemini gets the actual PDF (it reads the pages   */
+/* visually, so scanned chapters work); Ollama gets the embedded text   */
+/* of every page concatenated. Active provider first, other as fallback. */
+/* ------------------------------------------------------------------ */
+
+export interface ChapterStoryInput {
+  /** Pages in reading order — `order` is the 1-based PDF page number. */
+  pages: { order: number; extractedText?: string }[];
+  /** Source PDF bytes (stored on the chapter) — required for the Gemini path. */
+  pdfBuffer?: Buffer | null;
+  seriesTitle?: string;
+  chapterTitle?: string;
+  chapterNumber?: number;
+}
+
+export interface ChapterStory {
+  /** 1-based page number the story belongs to. */
+  page: number;
+  story: string;
+}
+
+const STORY_BODY =
+  `For EVERY page of this comic chapter, write the scene's story as a cinematic voiceover paragraph — like a film director explaining the shot: set the mood, describe the action and what is at stake, and keep character dialogue as short quoted lines. 2-4 sentences, ~40-70 words per page. Never mention panels, pages, or formatting inside the story text. Write every story in HINDI (Devanagari script) — natural spoken Hindi, no English words except unavoidable names.`;
+
+const STORY_TASK = (n: number, pageRange?: string) =>
+  `${STORY_BODY}\n\nReturn STRICT JSON — an array of exactly ${n} objects, one per page${pageRange ? ` — use page numbers ${pageRange} exactly as given` : ' in page order, page numbers 1-based'}:
+[{"page": 1, "story": "..."}]
+No markdown fences, no commentary, nothing outside the JSON array.`;
+
+/** Pull the JSON array out of a possibly chatty model response. */
+export function parseChapterStories(text: string): ChapterStory[] {
+  const tryJson = (s: string): any => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return undefined;
+    }
+  };
+
+  let arr: any;
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  if (start >= 0 && end > start) arr = tryJson(text.slice(start, end + 1));
+
+  if (!Array.isArray(arr)) {
+    // Small models often skip the array — a lone {"page":..,"story":..}
+    // object or a wrapper like {"stories":[...]}. Recover both.
+    const obj = tryJson(text.trim());
+    if (Array.isArray(obj)) arr = obj;
+    else if (obj && typeof obj === 'object') {
+      const inner = Object.values(obj).find((v) => Array.isArray(v));
+      arr = inner ?? [obj];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((e: any) => ({
+      page: Number(e?.page ?? e?.pageNumber ?? e?.order),
+      story: String(e?.story ?? e?.narration ?? '').trim(),
+    }))
+    .filter((s) => Number.isInteger(s.page) && s.page >= 1 && s.story);
+}
+
+/**
+ * Generate a cinematic story for every page of the chapter in one shot.
+ * The active provider (/settings) is tried first; the other is the fallback.
+ * Gemini consumes the stored PDF directly (visual); Ollama needs the pages'
+ * embedded text. Throws when no provider can produce stories.
+ */
+export async function generateChapterStories(
+  input: ChapterStoryInput
+): Promise<{ stories: ChapterStory[]; provider: 'gemini' | 'ollama'; fallbackReason?: string }> {
+  const n = input.pages.length;
+  const context = input.seriesTitle
+    ? `Series: "${input.seriesTitle}" — Chapter ${input.chapterNumber ?? ''} "${input.chapterTitle || ''}".\n\n`
+    : '';
+  const prompt = context + STORY_TASK(n);
+
+  const hasText = input.pages.some((p) => (p.extractedText || '').trim());
+  const chunkPrompt = (chunk: { order: number; extractedText?: string }[]) =>
+    context +
+    `A comic chapter's page text follows, one block per page.\n\n` +
+    chunk
+      .map((p) => `=== PAGE ${p.order} ===\n${(p.extractedText || '').trim() || '(no text)'}`)
+      .join('\n\n') +
+    `\n\n${STORY_TASK(chunk.length, `${chunk[0].order} to ${chunk[chunk.length - 1].order}`)}`;
+
+  /**
+   * Ollama: batched — local models lose track (and truncate JSON) when asked
+   * for dozens of objects at once, so pages go through in chunks of 8 with
+   * forced-JSON output and the real page numbers.
+   */
+  const OLLAMA_CHUNK = 8;
+  const ollamaGenerate = async (): Promise<ChapterStory[]> => {
+    const out: ChapterStory[] = [];
+    for (let i = 0; i < n; i += OLLAMA_CHUNK) {
+      const chunk = input.pages.slice(i, i + OLLAMA_CHUNK);
+      const stories = parseChapterStories(await generateWithOllama(chunkPrompt(chunk), { format: 'json' }));
+      out.push(...stories);
+    }
+    return out;
+  };
+
+  const provider = await getAiProvider();
+  const order = provider === 'ollama' ? (['ollama', 'gemini'] as const) : (['gemini', 'ollama'] as const);
+
+  let lastErr: any = new Error('No AI provider could generate stories');
+  let firstReason = '';
+  for (const p of order) {
+    try {
+      if (p === 'gemini') {
+        if (!input.pdfBuffer?.length) {
+          lastErr = new Error('No PDF stored for this chapter — Gemini needs the document');
+          continue;
+        }
+        const stories = parseChapterStories(await generateWithGeminiPdf(prompt, input.pdfBuffer));
+        if (stories.length) {
+          for (const s of stories) s.story = await ensureHindi(s.story);
+          return { stories, provider: 'gemini', fallbackReason: firstReason || undefined };
+        }
+        lastErr = new Error('Gemini returned no parseable stories');
+      } else {
+        if (!hasText) {
+          lastErr = new Error('Ollama needs page text — this chapter has no readable text (try Gemini, it can read the pages visually)');
+          continue;
+        }
+        const stories = await ollamaGenerate();
+        if (stories.length) {
+          for (const s of stories) s.story = await ensureHindi(s.story);
+          return { stories, provider: 'ollama', fallbackReason: firstReason || undefined };
+        }
+        lastErr = new Error('Ollama returned no parseable stories');
+      }
+    } catch (e: any) {
+      lastErr = e;
+      console.warn(`[story] ${p} chapter generation failed:`, e?.message || e);
+    }
+    if (!firstReason) firstReason = lastErr?.message || String(lastErr);
+  }
+  throw lastErr;
+}

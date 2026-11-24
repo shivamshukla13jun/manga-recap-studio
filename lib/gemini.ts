@@ -50,14 +50,29 @@ interface KeyRef {
   _id: any;
   key: string;
   lastError?: string;
+  lastErrorAt?: Date;
 }
 
+/** A key that hit quota inside this window is demoted to the end of the chain. */
+const QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
+
+/**
+ * Enabled keys, rotated: a key that hit quota recently goes LAST so the next
+ * request starts on a fresh key instead of burning a call on the exhausted
+ * one (previously every request re-hit the same limited key first). After
+ * the cooldown the key leads again — most quotas reset within the hour/day.
+ */
 async function getGeminiKeys(): Promise<KeyRef[]> {
   const { GeminiKey } = await db();
-  const keys = await GeminiKey.find({ disabled: { $ne: true } })
+  const keys = (await GeminiKey.find({ disabled: { $ne: true } })
     .sort({ createdAt: 1 })
-    .lean();
-  return keys as unknown as KeyRef[];
+    .lean()) as unknown as KeyRef[];
+  const now = Date.now();
+  const cooling = (k: KeyRef) =>
+    k.lastError === 'quota' &&
+    k.lastErrorAt != null &&
+    now - new Date(k.lastErrorAt).getTime() < QUOTA_COOLDOWN_MS;
+  return [...keys.filter((k) => !cooling(k)), ...keys.filter(cooling)];
 }
 
 /** True when at least one enabled key is stored. */
@@ -134,6 +149,105 @@ export async function generateWithGemini(prompt: string): Promise<string> {
         }
         const status = e?.status ?? e?.error?.code ?? e?.error?.status ?? 'error';
         console.warn(`[Gemini] ${model} failed (${status}), trying next model`);
+      }
+    }
+    if (nextKey) continue;
+  }
+  throw lastErr || new Error('All Gemini keys/models returned empty responses');
+}
+
+/* ------------------------------------------------------------------ */
+/* PDF input — Gemini reads the document visually, so story generation  */
+/* works on scanned/image-only chapters too.                            */
+/* ------------------------------------------------------------------ */
+
+/** Stay well under the ~20MB inline request cap; larger PDFs use the Files API. */
+const PDF_INLINE_LIMIT = 15 * 1024 * 1024;
+
+/** Build the PDF content part — inline base64 for small files, Files API upload for big ones. */
+async function uploadPdfPart(ai: any, pdf: Buffer): Promise<any> {
+  if (pdf.length <= PDF_INLINE_LIMIT) {
+    return { inlineData: { data: pdf.toString('base64'), mimeType: 'application/pdf' } };
+  }
+  const uploaded = await ai.files.upload({
+    file: new Blob([new Uint8Array(pdf)], { type: 'application/pdf' }),
+  });
+  // Large files can sit in PROCESSING briefly — poll until ACTIVE (they
+  // auto-expire in ~48h, no manual cleanup needed).
+  for (let i = 0; i < 30; i++) {
+    const f = await ai.files.get({ name: uploaded.name });
+    if (f.state === 'ACTIVE') break;
+    if (f.state === 'FAILED') throw new Error('Gemini file upload failed to process');
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return { fileData: { fileUri: uploaded.uri, mimeType: 'application/pdf' } };
+}
+
+/**
+ * Generate text from a whole PDF document — walks the same key × model chain
+ * as generateWithGemini. Returns '' when no keys are configured; throws the
+ * last error when every key/model fails.
+ */
+export async function generateWithGeminiPdf(prompt: string, pdf: Buffer): Promise<string> {
+  const { GeminiKey } = await db();
+  const keys = await getGeminiKeys();
+  if (!keys.length) return '';
+  const models = await getGeminiModelChain();
+  const { GoogleGenAI } = await import('@google/genai');
+
+  const mark = (id: any, patch: Record<string, any>) =>
+    GeminiKey.updateOne({ _id: id }, { $set: patch }).catch(() => {});
+
+  let lastErr: any = null;
+  for (let ki = 0; ki < keys.length; ki++) {
+    const k = keys[ki];
+    const ai = new GoogleGenAI({ apiKey: k.key });
+    const hasNextKey = ki < keys.length - 1;
+    let nextKey = false;
+
+    // File uploads live inside each key's project — prepare per key.
+    let pdfPart: any;
+    try {
+      pdfPart = await uploadPdfPart(ai, pdf);
+    } catch (e: any) {
+      lastErr = e;
+      if (isAuthError(e)) {
+        console.warn(`[Gemini] key ${ki + 1} rejected — disabling it`);
+        mark(k._id, { disabled: true, lastError: 'invalid', lastErrorAt: new Date() });
+      } else {
+        console.warn(`[Gemini] key ${ki + 1} PDF upload failed:`, e?.message || e);
+      }
+      continue;
+    }
+
+    for (const model of models) {
+      try {
+        const res = await ai.models.generateContent({ model, contents: [pdfPart, { text: prompt }] });
+        const text = (res.text || '').trim();
+        if (text) {
+          if (k.lastError) mark(k._id, { lastError: '', lastErrorAt: null });
+          return text;
+        }
+      } catch (e: any) {
+        lastErr = e;
+        if (isAuthError(e)) {
+          console.warn(`[Gemini] key ${ki + 1} rejected — disabling it`);
+          mark(k._id, { disabled: true, lastError: 'invalid', lastErrorAt: new Date() });
+          nextKey = true;
+          break;
+        }
+        if (isQuotaError(e)) {
+          mark(k._id, { lastError: 'quota', lastErrorAt: new Date() });
+          if (hasNextKey) {
+            console.warn(`[Gemini] key ${ki + 1} quota exceeded — trying next key`);
+            nextKey = true;
+            break;
+          }
+          console.warn(`[Gemini] ${model} quota exceeded on last key, trying next model`);
+          continue;
+        }
+        const status = e?.status ?? e?.error?.code ?? e?.error?.status ?? 'error';
+        console.warn(`[Gemini] ${model} PDF generate failed (${status}), trying next model`);
       }
     }
     if (nextKey) continue;

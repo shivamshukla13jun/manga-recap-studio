@@ -39,15 +39,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       // non-fatal — job still works without display metadata
     }
 
-    // Nothing to translate until extraction has produced English text
+    // Nothing to translate until pages have text (embedded PDF text or an
+    // AI-written story)
+    const hasText = { $or: [{ extractedText: { $regex: /\S/ } }, { aiStory: { $regex: /\S/ } }] };
     const translatable = await Page.countDocuments({
       chapterId,
       status: { $ne: 'deleted' },
-      extractedText: { $regex: /\S/ },
+      ...hasText,
     });
     if (translatable === 0) {
       return NextResponse.json(
-        { success: false, error: 'No extracted text yet — run Extract Text first' },
+        { success: false, error: 'No page text yet — upload a PDF with embedded text first' },
         { status: 400 }
       );
     }
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const totalPages = await Page.countDocuments({
       chapterId,
       status: { $ne: 'deleted' },
-      extractedText: { $regex: /\S/ },
+      ...hasText,
       ...(overwrite ? {} : { extractedTextHi: { $in: [null, ''] } }),
     });
 

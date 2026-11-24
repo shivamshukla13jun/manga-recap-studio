@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { translateText } from '@/lib/ocr';
+import { translateText } from '@/lib/translate';
 
 export const dynamic = 'force-dynamic';
 
-// POST /api/translate { text, target: 'hi' | 'en' } — narration translation via OCR server
+// POST /api/translate { text, target: 'hi' | 'en' } — AI translation (Gemini/Ollama)
 export async function POST(req: NextRequest) {
   try {
     const { text, target } = await req.json();
