@@ -28,6 +28,7 @@ const seePrompt = (known: string) =>
     'ACTION: <one plain English sentence: who is shown and what is happening>',
     'CHARACTERS: <comma-separated names of the KNOWN characters below who appear in this scene - or NONE>',
     'NEW: <short description of any shown character who is NOT in the known list - or NONE>',
+    'Rule: only put a name in CHARACTERS if it is in the known list. Never invent names - an unnamed character belongs in NEW as a description (e.g. "boy with black spiky hair").',
     '',
     known
       ? `Known characters (match by appearance and by names in the dialogue):\n${known}`

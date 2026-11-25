@@ -67,7 +67,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       fileSize: stored.fileSize,
     } as any;
     // Fit the scene length to its voiceover so playback never cuts the audio
-    if (duration > 0) scene.duration = Math.max(scene.duration || 0, Math.ceil((duration + 0.3) * 2) / 2);
+    if (duration > 0) scene.duration = Math.ceil((duration + 0.3) * 2) / 2;
     await scene.save();
 
     return NextResponse.json({ success: true, data: scene });

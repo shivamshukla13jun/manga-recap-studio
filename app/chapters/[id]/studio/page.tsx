@@ -28,7 +28,8 @@ import {
   TRANSITION_OPTIONS,
 } from '@/lib/video/project';
 import { detectBlankGaps, detectSceneSegments, keptFraction, keptSegments, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
-import { splitStoryForSegments } from '@/lib/storySplit';
+import { fillGaps, splitStoryForSegments } from '@/lib/storySplit';
+import { MIN_WORDS_PER_SCENE, countWords, narrationSeconds } from '@/lib/video/pacing';
 import { detectBubbleCleanup, type BubbleCleanup } from '@/lib/video/bubbles';
 import SceneCleanupEditor from '@/components/video/SceneCleanupEditor';
 import { renderVideoToBlob } from '@/lib/video/exportVideo';
@@ -171,6 +172,14 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   // YouTube Publish Panel
   const [showPublishPanel, setShowPublishPanel] = useState(false);
   // MP4 export (renders + downloads straight from the studio)
+  // Chapter story editor (fix the AI's mistakes before adding pages to the video)
+  const [storyEditorOpen, setStoryEditorOpen] = useState(false);
+  const [storyDrafts, setStoryDrafts] = useState<Record<string, string>>({});
+  const [recapDraft, setRecapDraft] = useState('');
+  const [applyStoryToScenes, setApplyStoryToScenes] = useState(true);
+  const [savingStory, setSavingStory] = useState(false);
+  const [showExportPreview, setShowExportPreview] = useState(false);
+  const [exportPlayer] = useState(() => new PreviewPlayer());
   const [exporting, setExporting] = useState(false);
   const [exportLabel, setExportLabel] = useState('');
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -490,19 +499,146 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Story generation failed');
-    patchScene(scene._id, { narrationHi: data.data.narrationHi });
+    patchScene(scene._id, { narrationHi: data.data.narrationHi, duration: narrationSeconds(data.data.narrationHi) });
   };
 
-  /** Read this scene's own dialogue + action (vision) and narrate exactly that. */
-  const alignSceneNarration = async (scene: any) => {
+  const callAlign = async (scene: any, mode: 'see' | 'write') => {
     const res = await fetch(`/api/scenes/${scene._id}/story`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ align: true }),
+      body: JSON.stringify({ align: mode }),
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Scene alignment failed');
-    patchScene(scene._id, { narrationHi: data.data.narrationHi, dialogue: data.data.dialogue });
+    patchScene(
+      scene._id,
+      mode === 'see'
+        ? { dialogue: data.data.dialogue }
+        : { narrationHi: data.data.narrationHi, duration: narrationSeconds(data.data.narrationHi) }
+    );
+  };
+
+  /**
+   * Match narration to what each scene really shows/says. Two passes so each
+   * Ollama model loads only once: 1) a vision model reads every scene,
+   * 2) the text model writes each scene's narration from what was read.
+   */
+  const alignScenes = async (targets: any[]) => {
+    const ordered = [...targets].sort((a, b) => (a.order || 0) - (b.order || 0));
+    if (!ordered.length) return;
+    genErrorRef.current = '';
+    setAiGenMessage(`Step 1/2: reading what each of ${ordered.length} scenes shows…`);
+    const read = new Set<string>();
+    await runForScenes(ordered, async (s) => {
+      await callAlign(s, 'see');
+      read.add(s._id);
+    });
+    const toWrite = ordered.filter((s) => read.has(s._id));
+    setAiGenMessage(`Step 2/2: writing narration for ${toWrite.length} scenes…`);
+    const done = await runForScenes(toWrite, (s) => callAlign(s, 'write'));
+    // names are only remembered once they appear in the text the scenes revealed
+    if (read.size) fetch(`/api/chapters/${chapterId}/memory`, { method: 'POST' }).catch(() => {});
+    setAiGenMessage(
+      `Narration matched to what each scene shows for ${done}/${ordered.length} scenes` +
+        (done < ordered.length
+          ? ` — the rest keep the page-story text${genErrorRef.current ? ` (${genErrorRef.current})` : ''}`
+          : '')
+    );
+    setTimeout(() => setAiGenMessage(''), 12000);
+  };
+
+  const openStoryEditor = () => {
+    const drafts: Record<string, string> = {};
+    pages.forEach((p) => (drafts[p._id] = p.aiStory || ''));
+    setStoryDrafts(drafts);
+    setRecapDraft(chapter?.recap || '');
+    setApplyStoryToScenes(scenes.length > 0);
+    setStoryEditorOpen(true);
+  };
+
+  const saveStoryEdits = async () => {
+    setSavingStory(true);
+    try {
+      let changed = 0;
+      for (const p of pages) {
+        const draft = (storyDrafts[p._id] ?? p.aiStory ?? '').trim();
+        if (draft === (p.aiStory || '').trim()) continue;
+        const res = await fetch(`/api/chapters/${chapterId}/pages/${p._id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ aiStory: draft, applyToScenes: applyStoryToScenes }),
+        });
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Saving the story failed');
+        changed++;
+      }
+      if (recapDraft.trim() !== (chapter?.recap || '').trim()) {
+        const res = await fetch(`/api/chapters/${chapterId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recap: recapDraft }),
+        });
+        const d = await res.json();
+        if (!d.success) throw new Error(d.error || 'Saving the recap failed');
+        setChapter((prev: any) => ({ ...prev, recap: recapDraft.trim() }));
+      }
+      await refreshOcrResults();
+      if (changed) fetch(`/api/chapters/${chapterId}/memory`, { method: 'POST' }).catch(() => {});
+      setStoryEditorOpen(false);
+      setAiGenMessage(
+        changed ? `Story saved — ${changed} page(s) corrected${applyStoryToScenes && scenes.length ? ', scenes updated' : ''}` : 'Story saved'
+      );
+      setTimeout(() => setAiGenMessage(''), 7000);
+    } catch (e: any) {
+      alert(e.message || 'Saving the story failed');
+    } finally {
+      setSavingStory(false);
+    }
+  };
+
+  /**
+   * No AI: give every scene narration (empty ones get their share of the page
+   * story) and set each scene's duration to the time a normal narrator needs
+   * to say its text.
+   */
+  const fitTextAndDurations = () => {
+    let filled = 0;
+    let timed = 0;
+    let stillEmpty = 0;
+    const byPage = new Map<string, any[]>();
+    scenes.forEach((s) => byPage.set(s.pageId || '', [...(byPage.get(s.pageId || '') || []), s]));
+    byPage.forEach((group, pageId) => {
+      const page = pages.find((p) => p._id === pageId);
+      const ordered = [...group].sort((a, b) => (a.order || 0) - (b.order || 0));
+      const story = page?.aiStory || page?.extractedTextHi || '';
+      const parts = story.trim()
+        ? splitStoryForSegments(story, ordered.map((s) => keptFraction(s.cuts) || 1))
+        : [];
+      // 1) empty scene -> its share of the page story; 2) still empty -> half of the nearest scene's text
+      const current = ordered.map((s, i) => (s.narrationHi || '').trim() || (parts[i] || '').trim());
+      const texts = fillGaps(current);
+      ordered.forEach((s, i) => {
+        const text = texts[i];
+        const had = (s.narrationHi || '').trim();
+        if (!text) {
+          stillEmpty++;
+          return;
+        }
+        const patch: Record<string, any> = { duration: narrationSeconds(text) };
+        if (text !== had) {
+          patch.narrationHi = text;
+          if (!had) filled++;
+        }
+        patchScene(s._id, patch);
+        timed++;
+      });
+    });
+    setAiGenMessage(
+      `Narration filled for ${filled} empty scenes (no AI); ${timed} scene durations set from word count` +
+        (stillEmpty ? ` — ${stillEmpty} scene(s) have no text to share (page story too short)` : '') +
+        ' — press Save to keep it'
+    );
+    setTimeout(() => setAiGenMessage(''), 10000);
   };
 
   /** Remove speech bubbles (+ the white space around them) on every scene. */
@@ -547,18 +683,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     }
   };
 
-  /** Match narration to what each scene really shows/says, scene by scene in order. */
-  const alignScenes = async (targets: any[]) => {
-    const ordered = [...targets].sort((a, b) => (a.order || 0) - (b.order || 0));
-    if (!ordered.length) return;
-    const done = await runForScenes(ordered, alignSceneNarration);
-    setAiGenMessage(
-      `Narration matched to what each scene shows for ${done}/${ordered.length} scenes` +
-        (done < ordered.length ? ' (the rest keep the page-story text)' : '')
-    );
-    setTimeout(() => setAiGenMessage(''), 8000);
-  };
-
   const generateVoiceForScene = async (scene: any) => {
     const res = await fetch(`/api/scenes/${scene._id}/tts`, {
       method: 'POST',
@@ -595,6 +719,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   };
 
   /** Run a per-scene generator over scenes sequentially, with live progress. */
+  const genErrorRef = useRef('');
   const runForScenes = async (targets: any[], fn: (s: any) => Promise<void>) => {
     setAiGenProgress({ done: 0, total: targets.length });
     let failed = 0;
@@ -603,6 +728,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         await fn(s);
       } catch (e: any) {
         console.warn('Generation failed for scene', s._id, e?.message || e);
+        genErrorRef.current = e?.message || String(e);
         failed++;
       }
       setAiGenProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
@@ -930,13 +1056,24 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         }
         // Keep only scenes that still show something after the white space / bubbles are cut
         const overlap = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
-        const live = segments
+        let live = segments
           .map((seg) => ({
             seg,
             kept: seg.bottom - seg.top - cleanup.cuts.reduce((n, c) => n + overlap(seg.top, seg.bottom, c.top, c.bottom), 0),
           }))
           .filter((x) => x.kept >= 0.02);
         if (live.length === 0) continue;
+        // Every scene must get real narration: when the page story is too short for
+        // all detected scenes, neighbouring scenes are merged into one.
+        const pageStory = page.aiStory || page.extractedTextHi || '';
+        const maxScenes = Math.max(1, Math.floor(countWords(pageStory) / MIN_WORDS_PER_SCENE));
+        while (pageStory.trim() && live.length > maxScenes) {
+          let j = 0;
+          for (let q = 1; q < live.length - 1; q++) {
+            if (live[q].kept + live[q + 1].kept < live[j].kept + live[j + 1].kept) j = q;
+          }
+          live.splice(j, 2, { seg: { top: live[j].seg.top, bottom: live[j + 1].seg.bottom }, kept: live[j].kept + live[j + 1].kept });
+        }
         const storyParts = splitStoryForSegments(
           page.aiStory || page.extractedTextHi || '',
           live.map((x) => x.kept)
@@ -964,8 +1101,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               narration: '',
               narrationHi: storyParts[k] || '',
               dialogue: '',
-              // Static scenes don't need scroll-length durations — cap at 6s
-              duration: Math.min(defaultDurationSeconds(aspect, size.width, effH), 6),
+              // Duration = time a normal narrator needs to say this scene's text
+              duration: (storyParts[k] || '').trim() ? narrationSeconds(storyParts[k]) : 3,
               image,
               imageWidth: size.width,
               imageHeight: size.height,
@@ -989,7 +1126,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       // Auto-cut blank gaps on the pages just added
       await autoCutBlankGapsAll(created, true);
       // Narration must match each scene's own picture + dialogue
-      await alignScenes(created);
+      void alignScenes(created); // runs in the background with live progress
     } catch (err) {
       console.error(err);
       alert('Error adding pages to the video');
@@ -1250,7 +1387,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   const pagesWithStory = pages.filter((p) => p.aiStory?.trim()).length;
   const stage1Done = pages.length > 0 && pagesWithStory === pages.length;
   const scenesWithStory = scenes.filter((s) => s.narrationHi?.trim()).length;
-  const storyDone = scenes.length > 0 && scenesWithStory === scenes.length;
+  // Voice unlocks as soon as ANY scene has narration (scenes without text stay silent)
+  const storyDone = scenes.length > 0 && scenesWithStory > 0;
   const translatableCount = pages.filter((p) => ((p.aiStory || p.extractedText) || '').trim()).length;
   const pendingTranslate = pages.filter(
     (p) => ((p.aiStory || p.extractedText) || '').trim() && !(p.extractedTextHi || '').trim()
@@ -1290,13 +1428,21 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         <div className="flex items-center space-x-3">
           <button
             type="button"
-            onClick={exporting ? () => exportAbortRef.current?.abort() : handleExportVideo}
+            onClick={
+              exporting
+                ? () => exportAbortRef.current?.abort()
+                : () => {
+                    player.pause();
+                    exportPlayer.seekTo(0);
+                    setShowExportPreview(true);
+                  }
+            }
             disabled={!exporting && videoProps.scenes.length === 0}
             className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow disabled:opacity-50"
-            title={exporting ? 'Click to cancel render' : 'Render the timeline to MP4 and download'}
+            title={exporting ? 'Click to cancel render' : 'Preview the video, then render it to MP4'}
           >
             {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            <span>{exporting ? exportLabel : 'Export MP4'}</span>
+            <span>{exporting ? exportLabel : 'Preview & Export'}</span>
           </button>
 
           <button
@@ -1584,6 +1730,16 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                   )}
                   <span>{generatingStory ? 'Reading chapter & writing story…' : stage1Done ? 'Regenerate chapter story (AI)' : 'Story from whole chapter (AI)'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={openStoryEditor}
+                  disabled={pages.length === 0 || !!aiGenProgress || generatingStory}
+                  className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                  title="Read and correct the whole chapter story (and its recap) before adding pages to the video"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Edit chapter story</span>
+                </button>
               </div>
               <div className={`space-y-2 ${stage1Done ? '' : 'opacity-50 pointer-events-none'}`}>
                 <p className="text-[10px] font-semibold text-neutral-400 uppercase">
@@ -1655,6 +1811,16 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 {bubbleProgress ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5 text-cyan-400" />}
                 <span>Hide bubbles on all scenes</span>
               </button>
+              <button
+                type="button"
+                onClick={fitTextAndDurations}
+                disabled={scenes.length === 0}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                title="Fill scenes that have no narration from their page story, and set every scene's length to the time needed to say its text"
+              >
+                <Timer className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Fill text + set durations from words</span>
+              </button>
               <div>
                 <label className="block text-[10px] font-semibold text-neutral-400 uppercase mb-1">
                   New Scene Transition
@@ -1676,7 +1842,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               </div>
               <div className={`border border-neutral-800 rounded-xl p-2.5 space-y-2 bg-neutral-950/60 ${storyDone ? '' : 'opacity-50 pointer-events-none'}`}>
                 <p className="text-[10px] font-semibold text-neutral-400 uppercase">
-                  3. Voice {storyDone ? '' : '🔒 add scenes with story first'}
+                  3. Voice {storyDone ? `(${scenesWithStory}/${scenes.length} scenes have narration)` : '🔒 add scenes with story first'}
                 </p>
                 <div className="flex gap-2">
                   <select
@@ -2398,6 +2564,194 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         </div>
       </div>
 
+
+      {storyEditorOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
+              <div>
+                <h2 className="text-sm font-bold text-white">Edit chapter story</h2>
+                <p className="text-[11px] text-neutral-400">
+                  AI can make mistakes — fix names, events and wording here. Each page&apos;s text is what the narrator will say.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStoryEditorOpen(false)}
+                className="text-neutral-400 hover:text-white text-lg leading-none px-2"
+                title="Close without saving"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-400 uppercase mb-1">
+                  Chapter recap — remembered by the next chapters
+                </label>
+                <textarea
+                  value={recapDraft}
+                  onChange={(e) => setRecapDraft(e.target.value)}
+                  rows={3}
+                  placeholder="कहानी का सारांश…"
+                  className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2.5 text-xs text-amber-100 focus:outline-none focus:border-indigo-500 select-text"
+                />
+              </div>
+
+              {pages.map((p) => {
+                const text = storyDrafts[p._id] ?? p.aiStory ?? '';
+                const words = countWords(text);
+                return (
+                  <div key={p._id}>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-neutral-400 uppercase">Page {p.order}</label>
+                      <span className="text-[10px] text-neutral-500">
+                        {words} words • ~{words ? narrationSeconds(text).toFixed(1) : 0}s of voice
+                        {text !== (p.aiStory || '') ? ' • edited' : ''}
+                      </span>
+                    </div>
+                    <textarea
+                      value={text}
+                      onChange={(e) => setStoryDrafts((d) => ({ ...d, [p._id]: e.target.value }))}
+                      rows={4}
+                      placeholder="इस पेज की कहानी…"
+                      className="w-full bg-neutral-950 border border-neutral-800 rounded-lg p-2.5 text-xs text-white focus:outline-none focus:border-indigo-500 placeholder:text-neutral-600 select-text"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-neutral-800">
+              <label className="flex items-center gap-2 text-[11px] text-neutral-300 select-none">
+                <input
+                  type="checkbox"
+                  checked={applyStoryToScenes}
+                  onChange={(e) => setApplyStoryToScenes(e.target.checked)}
+                  disabled={scenes.length === 0}
+                  className="accent-indigo-500"
+                />
+                Also update scenes already added to the video
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStoryEditorOpen(false)}
+                  className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white px-4 py-2 rounded-xl text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveStoryEdits}
+                  disabled={savingStory}
+                  className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow disabled:opacity-50"
+                >
+                  {savingStory ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Save story</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showExportPreview && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-neutral-900 border border-neutral-700 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
+              <div>
+                <h2 className="text-sm font-bold text-white">Preview before export</h2>
+                <p className="text-[11px] text-neutral-400">
+                  {scenes.length} scenes • {totalSeconds.toFixed(1)}s • {frameSize.width}×{frameSize.height} @ {FPS}fps — this is exactly what the MP4 will contain
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  exportPlayer.pause();
+                  setShowExportPreview(false);
+                }}
+                className="text-neutral-400 hover:text-white text-lg leading-none px-2"
+                title="Close preview"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_240px] gap-4">
+              <div className="flex justify-center">
+                <div
+                  className="relative bg-black rounded-xl overflow-hidden border border-neutral-800"
+                  style={aspect === '16:9' ? { width: '100%', aspectRatio: '16 / 9' } : { height: '62vh', aspectRatio: '9 / 16' }}
+                >
+                  <VideoPreview
+                    player={exportPlayer}
+                    scenes={videoProps.scenes}
+                    aspect={aspect}
+                    showSubtitles={videoProps.showSubtitles}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 text-[11px]">
+                {(() => {
+                  const noNarration = scenes.filter((x) => !(x.narrationHi || x.narration || '').trim()).length;
+                  const noAudio = scenes.filter((x) => (x.narrationHi || x.narration || '').trim() && !x.audio?.url).length;
+                  const clipped = scenes.filter((x) => x.audio?.url && x.audio.duration > (x.duration || 0) + 0.2).length;
+                  const hasAudio = scenes.filter((x) => x.audio?.url).length;
+                  const row = (ok: boolean, text: string) => (
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 ${ok ? 'border-emerald-800/70 bg-emerald-950/40 text-emerald-300' : 'border-amber-700/60 bg-amber-950/40 text-amber-300'}`}
+                    >
+                      {ok ? '✓' : '⚠'} {text}
+                    </div>
+                  );
+                  return (
+                    <>
+                      {row(scenes.length > 0, `${scenes.length} scenes, ${totalSeconds.toFixed(1)}s total`)}
+                      {row(noNarration === 0, noNarration === 0 ? 'Every scene has narration' : `${noNarration} scene(s) have no narration text`)}
+                      {row(noAudio === 0, noAudio === 0 ? `${hasAudio} scene(s) have voice` : `${noAudio} scene(s) have text but no voice yet — they will play silent`)}
+                      {row(clipped === 0, clipped === 0 ? 'No voice is cut off' : `${clipped} scene(s) are shorter than their voice — use "Fit to audio"`)}
+                      {row(showSubtitles, showSubtitles ? 'Subtitles (EN + HI) are on' : 'Subtitles are off')}
+                    </>
+                  );
+                })()}
+                <p className="text-neutral-500 leading-snug pt-1">
+                  Press play to watch the full video with voice. Click the video to pause. Rendering happens in your browser and can take a few minutes.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  exportPlayer.pause();
+                  setShowExportPreview(false);
+                }}
+                className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white px-4 py-2 rounded-xl text-xs font-semibold"
+              >
+                Back to editing
+              </button>
+              <button
+                type="button"
+                disabled={scenes.length === 0}
+                onClick={() => {
+                  exportPlayer.pause();
+                  setShowExportPreview(false);
+                  handleExportVideo();
+                }}
+                className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Looks good — Export MP4</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showPublishPanel && (
         <MultiPlatformPublishPanel

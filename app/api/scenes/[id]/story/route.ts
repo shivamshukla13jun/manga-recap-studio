@@ -4,6 +4,7 @@ import { Scene } from '@/models/Scene';
 import { aiConfigured } from '@/lib/ai';
 import { generateSceneStory, generateAlignedSceneNarration } from '@/lib/story';
 import { sceneImageBuffer } from '@/lib/sceneImage';
+import { narrationSeconds } from '@/lib/video/pacing';
 import { describeScene } from '@/lib/sceneAlign';
 import { buildMemoryContext, formatCharacters, getKnownCharacters } from '@/lib/memory';
 import { splitStoryForSegments } from '@/lib/storySplit';
@@ -57,12 +58,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // Align mode: read THIS scene (dialogue + action) with a vision model, then
     // narrate exactly that - the page story is plot context only.
     if (body.align) {
+      // align: 'see' = read the scene (vision), 'write' = narrate from what was
+      // read, true = both. Splitting the two lets the studio run each model once.
+      const mode = body.align === 'see' || body.align === 'write' ? body.align : 'both';
       const siblings = await Scene.find({ chapterId: scene.chapterId, pageId: scene.pageId }).sort({ order: 1 }).lean();
       const idx = Math.max(0, siblings.findIndex((x: any) => String(x._id) === String(scene._id)));
-      const known = chapter?.seriesId ? await getKnownCharacters(chapter.seriesId) : [];
+
+      let seen: any = (scene as any).seen;
+      if (mode !== 'write' || !seen) {
+        const known = chapter?.seriesId ? await getKnownCharacters(chapter.seriesId) : [];
+        seen = await describeScene(await sceneImageBuffer(scene, page), formatCharacters(known));
+        scene.dialogue = seen.text;
+        (scene as any).seen = seen;
+        scene.markModified('seen');
+        if (mode === 'see') {
+          await scene.save();
+          return NextResponse.json({ success: true, data: scene });
+        }
+      }
+
       const memory = chapter ? await buildMemoryContext(chapter as any) : '';
-      const seen = await describeScene(await sceneImageBuffer(scene, page), formatCharacters(known));
-      const nextScene: any = siblings[idx + 1];
+      const nextSeen: any = (siblings[idx + 1] as any)?.seen;
       const narration = await generateAlignedSceneNarration({
         seriesTitle: (series as any)?.title,
         chapterTitle: chapter?.title,
@@ -70,16 +86,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         pageStory: (page as any)?.aiStory || '',
         sceneIndexOnPage: idx + 1,
         scenesOnPage: Math.max(1, siblings.length),
-        text: seen.text,
-        action: seen.action,
-        nextText: nextScene?.dialogue || '',
+        text: seen.text || '',
+        action: seen.action || '',
+        nextText: nextSeen?.text || (siblings[idx + 1] as any)?.dialogue || '',
         previousNarrations,
         memory,
-        characters: seen.characters,
-        newCharacters: seen.newCharacters,
+        characters: seen.characters || [],
+        newCharacters: seen.newCharacters || '',
       });
-      scene.dialogue = seen.text;
       scene.narrationHi = narration;
+      scene.duration = narrationSeconds(narration);
       await scene.save();
       return NextResponse.json({ success: true, data: scene });
     }

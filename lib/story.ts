@@ -19,9 +19,34 @@ const looksHindi = (t: string) => {
   return dev > 0 && latin <= dev * 0.15;
 };
 
-/** Guarantee Hindi output — translate when the story came back in English. */
+/**
+ * English sentences written in Devanagari ("व्हाट डू आई नीड टू डू") are common
+ * function words of English spelled out phonetically - count them.
+ */
+const TRANSLIT_ENGLISH = new RegExp(
+  '(?:^|[\\s“"‘\'(])(?:व्हाट|व्हेयर|व्हेन|व्हाई|हाउ|डू|डोंट|डिड|इज़|वाज़|वॉज|आई|यू|माय|योर|हिज़|दिस|दैट|ऑफ|ऑन|एंड|बट|बिकॉज़|बिकॉज|जस्ट|कांट|कैन|विल|शुड|वुड|कुड|हैव|हैज़|टू|ए|द|इफ|यस|प्लीज़|थैंक्स|सॉरी|आई\'म|वांट|नीड|बिकम)(?=[\\s”"’\'.,!?।]|$)',
+  'g'
+);
+const translitCount = (t: string) => (t.match(TRANSLIT_ENGLISH) || []).length;
+
+/** Rewrite English-in-Devanagari into real Hindi (one retry; keeps the better text). */
+async function fixTransliteration(text: string): Promise<string> {
+  if (translitCount(text) < 3) return text;
+  try {
+    const fixed = (
+      await generateAIText(
+        `The Hindi narration below contains English sentences written in Devanagari letters (for example "व्हाट डू आई नीड टू डू टू बिकम ए विज़ार्ड?"). Rewrite the WHOLE text in natural spoken Hindi: translate every such English sentence into proper Hindi meaning (e.g. "जादूगर बनने के लिए मुझे क्या करना होगा?") - report speech like "वो पूछता है कि…" is fine. Only single everyday loanwords and names may stay as Devanagari spellings. Keep the story, the order and the length. Output ONLY the corrected Hindi text.\n\nText:\n${text}`
+      )
+    ).trim();
+    return fixed && translitCount(fixed) < translitCount(text) ? fixed : text;
+  } catch {
+    return text;
+  }
+}
+
+/** Guarantee Hindi output — translate when the story came back in English, and remove transliterated English. */
 async function ensureHindi(text: string): Promise<string> {
-  if (looksHindi(text)) return text;
+  if (looksHindi(text)) return fixTransliteration(text);
   try {
     const hi = (await translateText(text, 'hi')).trim();
     return hi || text;
@@ -132,10 +157,11 @@ export interface ChapterStory {
  * straight to the viewer, not a literal description of the pictures.
  */
 const NARRATION_STYLE = `NARRATION STYLE - Hindi manhwa explanation video: a friendly YouTube storyteller talking straight to the viewer.
-- Casual spoken Hindi in Devanagari. English words people really say stay English but are written in Devanagari (ग्लो अप, किंगडम, ट्विस्ट, ईज़ी, हिंट, कैरेक्टर, फाइट, सिस्टम, पावर, लिटरली, शॉक).
+- Casual spoken Hindi in Devanagari. TRANSLATE everything into natural Hindi - when a character speaks English, say it in Hindi ("वो पूछता है कि जादूगर बनने के लिए उसे क्या करना होगा"), NEVER write English sentences or phrases in Devanagari letters (wrong: "व्हाट डू आई नीड टू डू", "यू कांट बिकम वन"). Only single everyday loanwords may stay English written in Devanagari (ग्लो अप, किंगडम, ट्विस्ट, ईज़ी, हिंट, कैरेक्टर, फाइट, सिस्टम, पावर, लिटरली, शॉक) - and names.
 - Flowing, connected sentences joined by words like "लेकिन", "और इसलिए", "जिसके कारण से", "और ऊपर से", "तभी", "देखिए". Natural storytelling tense (mostly past, some present). Never robotic, never formal or literary Hindi.
 - Tell the story: who the character is, what happens, why it matters, what they feel and believe. Do NOT describe pictures, panels, colours or camera. Dialogue becomes narration ("वो बताती है कि…"); at most one short quoted line.
 - Build curiosity with reveals and emphasis. ONLY the very first part of a chapter may open with a hook about the whole chapter; every later part simply continues the story - no greetings, no re-introduction. End the chapter on a cliffhanger.
+- CHARACTER NAMES: use a character's name ONLY if that exact name is written or spoken in the provided text/images (or is in the STORY MEMORY character list from earlier chapters), and only from the page where it is first given. Before that, call the person by what they are - "वो लड़का", "बुजुर्ग आदमी", "वो लड़की", "एक अजनबी" - never guess or invent a name. Once the text names them, use that name from then on.
 - Every part continues the previous one smoothly - one story told in a single breath. Use ONLY the characters, names and events that are in the provided text/images - never invent plot, never reuse details from these instructions.`;
 
 const STORY_BODY =
@@ -313,7 +339,7 @@ export async function generateAlignedSceneNarration(ctx: {
   lines.push('', `This is scene ${ctx.sceneIndexOnPage} of ${ctx.scenesOnPage} on its page.`);
   lines.push(`What THIS scene shows: ${ctx.action || '(unclear)'}`);
   if (ctx.characters?.length) lines.push(`Known characters visible in THIS scene (use these exact names): ${ctx.characters.join(', ')}`);
-  if (ctx.newCharacters?.trim()) lines.push(`Other characters visible (not yet named): ${ctx.newCharacters.trim()}`);
+  if (ctx.newCharacters?.trim()) lines.push(`Other characters visible (NOT named yet - describe them, never invent a name): ${ctx.newCharacters.trim()}`);
   lines.push(ctx.text.trim() ? `Dialogue/text in THIS scene:\n${ctx.text.trim()}` : 'This scene has no dialogue - narrate the action and emotion only.');
   if (ctx.nextText?.trim()) lines.push('', `Dialogue of the NEXT scene (do NOT narrate it here):\n${ctx.nextText.trim()}`);
   lines.push(

@@ -61,9 +61,33 @@ function parseJsonObject(text: string): any {
   }
 }
 
+/** Everything written/spoken in the chapter's source: page text + what the vision step read. */
+async function chapterSourceText(chapterId: string, pages: any[]): Promise<string> {
+  const { Scene } = await import('@/models/Scene');
+  const scenes: any[] = await Scene.find({ chapterId }).select('dialogue seen').lean();
+  return [
+    ...pages.map((p) => `${p.extractedText || ''}\n${p.extractedTextHi || ''}`),
+    ...scenes.map((s) => `${s.dialogue || ''}\n${s.seen?.text || ''}`),
+  ]
+    .join('\n')
+    .trim();
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** True when `name` appears as a whole word in `source` (case-insensitive). */
+function nameInText(name: string, source: string): boolean {
+  const n = name.trim();
+  if (!n) return false;
+  return new RegExp(`(^|[^\\p{L}\\p{M}])${escapeRe(n)}($|[^\\p{L}\\p{M}])`, 'iu').test(source);
+}
+
 /**
  * Save this chapter's recap + characters into the series memory.
- * Best-effort: returns false when the AI output can't be used.
+ * A character is only remembered once its NAME is actually introduced in the
+ * chapter's source text (page text / dialogue read from the scenes) - names
+ * the AI merely guessed are dropped. Best-effort: returns false when the AI
+ * output can't be used.
  */
 export async function updateChapterMemory(chapterId: string): Promise<boolean> {
   await connectDB();
@@ -73,8 +97,9 @@ export async function updateChapterMemory(chapterId: string): Promise<boolean> {
   const story = pages.map((p) => (p.aiStory || '').trim()).filter(Boolean).join('\n');
   if (!story) return false;
 
+  const source = await chapterSourceText(chapterId, pages);
   const known = chapter.seriesId ? await getKnownCharacters(chapter.seriesId) : [];
-  const prompt = `Below is the Hindi story of one webtoon chapter.${
+  const prompt = `Below is the Hindi story of one webtoon chapter${source ? ' and the original text (dialogue/captions) it was made from' : ''}.${
     known.length ? `\n\nCharacters already known (reuse these exact names for the same people):\n${formatCharacters(known)}` : ''
   }
 
@@ -82,11 +107,11 @@ Story:
 """
 ${story}
 """
-
+${source ? `\nOriginal text:\n"""\n${source.slice(0, 12000)}\n"""\n` : ''}
 Return STRICT JSON only:
 {"recap": "<4-6 sentence Hindi recap of what happened in this chapter, with the main events and how it ends>",
- "characters": [{"name": "<name in Devanagari>", "description": "<who they are + how they look, one short Hindi sentence>", "role": "<role e.g. hero, villain, ally>"}]}
-Include only characters that appear in this story. No markdown, nothing outside the JSON.`;
+ "characters": [{"name": "<name in Devanagari>", "nameInSource": "<the same name exactly as it is written in the original text>", "description": "<who they are + how they look, one short Hindi sentence>", "role": "<role e.g. hero, villain, ally>"}]}
+Rules: list ONLY characters whose NAME is explicitly written or spoken in the text. Characters that are never named (e.g. "the boy", "the old man") must NOT be listed. Never guess or invent a name. No markdown, nothing outside the JSON.`;
 
   const parsed = parseJsonObject(await generateAIText(prompt));
   const recap = String(parsed?.recap || '').trim();
@@ -99,6 +124,13 @@ Include only characters that appear in this story. No markdown, nothing outside 
       const name = String(c?.name || '').trim();
       if (!name) continue;
       const old = merged.get(name);
+      if (!old) {
+        // new name: it must really be in the source text (as written there, or in Devanagari);
+        // with no source text yet (image-only chapter) names wait until the scenes have been read
+        if (!source) continue;
+        const spelled = String(c?.nameInSource || '').trim();
+        if (!nameInText(spelled, source) && !nameInText(name, source)) continue;
+      }
       merged.set(name, {
         name,
         description: String(c?.description || old?.description || '').trim(),

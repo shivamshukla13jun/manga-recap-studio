@@ -27,6 +27,23 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 }
 
+/** PUT /api/chapters/[id] - edit the chapter recap used as memory for later chapters. */
+export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const body = await req.json().catch(() => ({}));
+    if (typeof body.recap !== 'string' || body.recap.length > 5000) {
+      return NextResponse.json({ success: false, error: 'recap must be text (max 5000 chars)' }, { status: 400 });
+    }
+    await connectDB();
+    const chapter = await Chapter.findByIdAndUpdate(id, { $set: { recap: body.recap.trim() } }, { returnDocument: 'after' });
+    if (!chapter) return NextResponse.json({ success: false, error: 'Chapter not found' }, { status: 404 });
+    return NextResponse.json({ success: true, data: chapter });
+  } catch (error: any) {
+    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  }
+}
+
 /**
  * DELETE /api/chapters/[id]
  * Cascade-deletes: chapter doc, pages, scenes, OCR jobs, and all MinIO objects.

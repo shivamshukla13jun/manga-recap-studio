@@ -51,7 +51,7 @@ async function mixAudio(scenes: VideoScene[], starts: number[], totalSec: number
   await Promise.all(
     withAudio.map(async ({ url, offsetSec }) => {
       try {
-        const buf = await fetch(url).then((r) => r.arrayBuffer());
+        const buf = await fetch(url, { cache: 'reload' }).then((r) => r.arrayBuffer());
         const audio = await off.decodeAudioData(buf);
         const src = off.createBufferSource();
         src.buffer = audio;

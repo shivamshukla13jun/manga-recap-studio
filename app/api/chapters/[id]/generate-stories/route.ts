@@ -8,6 +8,7 @@ import { getFileBuffer } from '@/lib/minio';
 import { aiConfigured, getAiProvider } from '@/lib/ai';
 import { generateChapterStories } from '@/lib/story';
 import { splitStoryForSegments } from '@/lib/storySplit';
+import { narrationSeconds } from '@/lib/video/pacing';
 import { buildMemoryContext, updateChapterMemory } from '@/lib/memory';
 import { keptFraction } from '@/lib/video/cleanup';
 
@@ -125,6 +126,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         const scene = pageScenes[i];
         if (overwrite || !(scene.narrationHi || '').trim()) {
           scene.narrationHi = parts[i] || '';
+          if ((parts[i] || '').trim()) scene.duration = narrationSeconds(parts[i]);
           await scene.save();
           scenesUpdated++;
         }

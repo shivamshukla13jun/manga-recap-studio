@@ -116,14 +116,31 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
     draw();
   }, [scenes, draw]);
 
-  /* Scene audio elements */
+  /* Scene audio elements — each voice is downloaded fully into a Blob first so
+     it is instantly seekable (no range requests / buffering stalls). */
+  const audioUrlRef = useRef(new Map<string, string>());
+  const blobUrlsRef = useRef<string[]>([]);
   useEffect(() => {
     for (const s of scenes) {
-      if (s.audioUrl && !audioRef.current.has(s.id)) {
-        const el = new Audio(s.audioUrl);
-        el.preload = 'auto';
-        audioRef.current.set(s.id, el);
-      }
+      if (!s.audioUrl) continue;
+      if (audioUrlRef.current.get(s.id) === s.audioUrl && audioRef.current.has(s.id)) continue;
+      audioRef.current.get(s.id)?.pause(); // voice was regenerated — replace the old element
+      const el = new Audio();
+      el.preload = 'auto';
+      audioRef.current.set(s.id, el);
+      audioUrlRef.current.set(s.id, s.audioUrl);
+      const url = s.audioUrl;
+      fetch(url, { cache: 'reload' }) // bypass any stale copy of an old, broken WAV
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+        .then((blob) => {
+          if (audioUrlRef.current.get(s.id) !== url) return;
+          const obj = URL.createObjectURL(blob);
+          blobUrlsRef.current.push(obj);
+          el.src = obj;
+        })
+        .catch(() => {
+          if (audioUrlRef.current.get(s.id) === url) el.src = url;
+        });
     }
   }, [scenes]);
 
@@ -138,11 +155,23 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
         if (!el) return;
         const localSec = (frame - st[i]) / FPS;
         const active = i === idx && player.playing && localSec >= 0 && localSec <= s.durationInFrames / FPS;
-        if (active) {
-          if (Math.abs(el.currentTime - localSec) > 0.3) el.currentTime = localSec;
-          if (el.paused) el.play().catch(() => {});
-        } else if (!el.paused) {
-          el.pause();
+        if (!active) {
+          if (!el.paused) el.pause();
+          return;
+        }
+        if (el.readyState < 2 || el.seeking) return; // still loading - the playhead keeps going, voice joins when ready
+        const len = Number.isFinite(el.duration) ? el.duration : Infinity;
+        if (localSec >= len - 0.03) {
+          // the voice is finished before its scene — never restart it
+          if (!el.paused) el.pause();
+          return;
+        }
+        const drift = Math.abs(el.currentTime - localSec);
+        if (el.paused) {
+          if (drift > 0.08) el.currentTime = localSec;
+          el.play().catch(() => {});
+        } else if (drift > 0.7) {
+          el.currentTime = localSec; // only re-sync on a real jump (scrub), not every frame
         }
       });
     },
@@ -203,6 +232,8 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
     () => () => {
       cancelAnimationFrame(rafRef.current);
       audioRef.current.forEach((el) => el.pause());
+      blobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      blobUrlsRef.current = [];
     },
     []
   );

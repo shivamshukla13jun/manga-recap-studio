@@ -35,6 +35,8 @@ export interface ISceneDoc extends Document {
   cuts?: { top: number; bottom: number }[];
   /** The scene's panel range in the original image (before bubble/white cuts) - used to read its dialogue. */
   sourceRange?: { top: number; bottom: number };
+  /** What the vision model read in this scene (text, action, characters). */
+  seen?: { text: string; action: string; characters: string[]; newCharacters: string };
   hideBoxes?: { x: number; y: number; width: number; height: number; mode: string }[];
   createdAt: Date;
   updatedAt: Date;
@@ -88,6 +90,7 @@ const SceneSchema = new Schema<ISceneDoc>(
       default: [],
     },
     sourceRange: { type: new Schema({ top: Number, bottom: Number }, { _id: false }) },
+    seen: { type: Schema.Types.Mixed },
     hideBoxes: {
       type: [
         new Schema(
@@ -102,6 +105,6 @@ const SceneSchema = new Schema<ISceneDoc>(
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange'))) mongoose.deleteModel('Scene');
+if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange') || !mongoose.models.Scene.schema.path('seen'))) mongoose.deleteModel('Scene');
 
 export const Scene: Model<ISceneDoc> = mongoose.models.Scene || mongoose.model<ISceneDoc>('Scene', SceneSchema);
