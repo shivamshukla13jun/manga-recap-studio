@@ -5,7 +5,7 @@ import { Page } from '@/models/Page';
 import { Scene } from '@/models/Scene';
 import { Series } from '@/models/Series';
 import { getFileBuffer } from '@/lib/minio';
-import { aiConfigured, getAiProvider } from '@/lib/ai';
+import { aiConfigured } from '@/lib/ai';
 import { generateChapterStories } from '@/lib/story';
 import { splitStoryForSegments } from '@/lib/storySplit';
 import { narrationSeconds } from '@/lib/video/pacing';
@@ -72,10 +72,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
 
-    // Image-only chapters (CBZ / client-built PDFs have no text layer): with
-    // Ollama selected, its vision model transcribes each page's bubbles so the
-    // text model can write the whole-chapter story. Cached on Page.extractedText.
-    if ((await getAiProvider()) === 'ollama' && pages.some((p) => !(p.extractedText || '').trim())) {
+    // Image-only chapters (CBZ / client-built PDFs have no text layer): whenever
+    // the Ollama text path is reached - selected OR as the fallback after Gemini
+    // failed/hit its quota - its vision model first transcribes each page's
+    // bubbles. Cached on Page.extractedText so it only ever runs once.
+    const ensureText = async () => {
       const { transcribePageImage } = await import('@/lib/pageOcr');
       for (const p of pages) {
         if ((p.extractedText || '').trim()) continue;
@@ -91,7 +92,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           console.warn(`[generate-stories] vision transcription failed for page ${p.order}:`, e?.message || e);
         }
       }
-    }
+      return pages.map((p) => ({ order: p.order, extractedText: p.extractedText }));
+    };
 
     const series = chapter.seriesId ? await Series.findById(chapter.seriesId).lean().catch(() => null) : null;
 
@@ -102,6 +104,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       chapterTitle: chapter.title,
       chapterNumber: chapter.chapterNumber,
       memory: await buildMemoryContext(chapter as any),
+      ensureText,
     });
     if (!stories.length) {
       return NextResponse.json({ success: false, error: 'AI returned no stories' }, { status: 502 });

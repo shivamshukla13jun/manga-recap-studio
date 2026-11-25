@@ -144,6 +144,11 @@ export interface ChapterStoryInput {
   chapterNumber?: number;
   /** Recaps + characters of earlier chapters (lib/memory.ts). */
   memory?: string;
+  /**
+   * Called when the Ollama text path is reached but no page has text (image-only
+   * chapter): should read the pages (vision) and return them with text filled in.
+   */
+  ensureText?: () => Promise<{ order: number; extractedText?: string }[]>;
 }
 
 export interface ChapterStory {
@@ -223,7 +228,7 @@ export async function generateChapterStories(
     : '';
   const prompt = context + STORY_TASK(n);
 
-  const hasText = input.pages.some((p) => (p.extractedText || '').trim());
+  let hasText = input.pages.some((p) => (p.extractedText || '').trim());
   const chunkPrompt = (chunk: { order: number; extractedText?: string }[]) =>
     context +
     `A comic chapter's page text follows, one block per page.\n\n` +
@@ -278,6 +283,10 @@ export async function generateChapterStories(
         }
         lastErr = new Error('Gemini returned no parseable stories');
       } else {
+        if (!hasText && input.ensureText) {
+          input.pages = await input.ensureText();
+          hasText = input.pages.some((p) => (p.extractedText || '').trim());
+        }
         if (!hasText) {
           lastErr = new Error('Ollama needs page text — this chapter has no readable text (try Gemini, it can read the pages visually)');
           continue;

@@ -9,7 +9,7 @@
  * OLLAMA_URL points at the daemon (default http://localhost:11434).
  */
 
-const DEFAULT_OLLAMA_MODELS = ['llama3.2:latest', 'qwen3:4b', 'gemma3:4b'];
+const DEFAULT_OLLAMA_MODELS = ['qwen2.5:3b','qwen3.5:4b','qwen3:4b','gemma3:4b','llama3.2:latest'];
 export const DEFAULT_OLLAMA_MODEL_LIST = DEFAULT_OLLAMA_MODELS;
 
 export const OLLAMA_MODELS_SETTING = 'ollamaModels';
