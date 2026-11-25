@@ -7,8 +7,19 @@
  */
 
 export type CutBand = { top: number; bottom: number };
-export type HideMode = 'blur' | 'black' | 'white';
-export type HideBox = { x: number; y: number; width: number; height: number; mode: HideMode };
+export type HideMode = 'blur' | 'black' | 'white' | 'fill';
+/** `fill` = auto-detected speech bubble painted with `color` (ellipse or rect). */
+export type HideBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  mode: HideMode;
+  color?: string;
+  shape?: 'ellipse' | 'rect';
+  /** `fill` boxes: per-band "#left|#right" colours sampled beside the box (top → bottom), painted as horizontal gradients so the cover blends into the art. */
+  rows?: string[];
+};
 /** A kept slice of the original image and where it lands in the cleaned image (original-height units). */
 export type Segment = { start: number; end: number; offset: number };
 
@@ -46,8 +57,9 @@ export function normalizeHideBoxes(boxes: HideBox[] | undefined | null): HideBox
         y: round5(y),
         width: round5(Math.min(1 - x, Math.max(0, b.width))),
         height: round5(Math.min(1 - y, Math.max(0, b.height))),
-        mode: (['blur', 'black', 'white'] as HideMode[]).includes(b.mode) ? b.mode : 'blur',
-      };
+        mode: (['blur', 'black', 'white', 'fill'] as HideMode[]).includes(b.mode) ? b.mode : 'blur',
+        ...(b.mode === 'fill' ? { color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#ffffff', shape: b.shape === 'rect' ? 'rect' : 'ellipse', ...(Array.isArray(b.rows) && b.rows.length ? { rows: b.rows.filter((r: any) => /^#[0-9a-f]{6}\|#[0-9a-f]{6}$/i.test(r)).slice(0, 24) } : {}) } : {}),
+      } as HideBox;
     })
     .filter((b) => b.width > 0.003 && b.height > 0.001);
 }

@@ -21,7 +21,12 @@ export async function sceneImageBuffer(scene: any, page?: any): Promise<Buffer> 
   if (!w || !h) throw new Error('Could not read scene image');
 
   const parts: Buffer[] = [];
-  for (const seg of keptSegments(scene.cuts)) {
+  const sr = scene.sourceRange;
+  const segs =
+    sr && Number.isFinite(sr.top) && Number.isFinite(sr.bottom) && sr.bottom > sr.top
+      ? [{ start: sr.top, end: sr.bottom, offset: 0 }]
+      : keptSegments(scene.cuts);
+  for (const seg of segs) {
     const top = Math.max(0, Math.min(h - 1, Math.round(seg.start * h)));
     const height = Math.min(h - top, Math.max(1, Math.round((seg.end - seg.start) * h)));
     parts.push(await sharp(src).extract({ left: 0, top, width: w, height }).toBuffer());

@@ -13,7 +13,11 @@ import { translateText } from '@/lib/translate';
 
 /** True when the text actually contains Devanagari — small models sometimes
  *  ignore the "write in Hindi" instruction and answer in English. */
-const looksHindi = (t: string) => /[ऀ-ॿ]/.test(t);
+const looksHindi = (t: string) => {
+  const dev = (t.match(/[ऀ-ॿ]/g) || []).length;
+  const latin = (t.match(/[A-Za-z]/g) || []).length;
+  return dev > 0 && latin <= dev * 0.15;
+};
 
 /** Guarantee Hindi output — translate when the story came back in English. */
 async function ensureHindi(text: string): Promise<string> {
@@ -113,6 +117,8 @@ export interface ChapterStoryInput {
   seriesTitle?: string;
   chapterTitle?: string;
   chapterNumber?: number;
+  /** Recaps + characters of earlier chapters (lib/memory.ts). */
+  memory?: string;
 }
 
 export interface ChapterStory {
@@ -125,18 +131,12 @@ export interface ChapterStory {
  * Hindi manhwa "explanation / recap" YouTube voice: a storyteller talking
  * straight to the viewer, not a literal description of the pictures.
  */
-const NARRATION_STYLE = `NARRATION STYLE — Hindi manhwa explanation video. A friendly YouTube storyteller talking to the viewer. Match the voice of this real sample (copy the VOICE, never its content):
-
-"""
-यह कहानी एक ऐसे मोटे और भद्दे प्रिंस की है, जिसे कोई भी पसंद नहीं करता था। जिसके बाद में उसका इतना तगड़ा ग्लो अप होता है कि पूरा किंगडम शॉक हो जाता है। लेकिन कहानी में ट्विस्ट है: जितना ईज़ी आप समझ रहे हो, उतना ईज़ी बिल्कुल भी नहीं है। देखिए, इससे आगे मैं हिंट नहीं देने वाला हूँ। चलिए, शुरू करते हैं हमारी कहानी को। ... वो खुद के बारे में बताती है कि कैसे वो हजारों सालों से अलग-अलग हीरोज़ के हाथों में थी, जिसके कारण से उन्हें बहुत बड़ी उपाधियाँ मिलीं। लेकिन एक वक्त ऐसा आया कि उसे एक ऐसा महान योद्धा मिला था, जिसने हर किसी को हरा दिया था। लिटरली, वो हर किसी को हरा पा रहा था। उसके सामने कोई नहीं था, और ऊपर से उसके हाथों में उस तलवार की ताकत थी। और इसलिए वो एक ड्रैगन से फाइट करने के लिए पहुँच गया था ...
-"""
-
-Rules:
-- Casual spoken Hindi in Devanagari. English words people really say stay English but are written in Devanagari: "ग्लो अप", "किंगडम", "ट्विस्ट", "ईज़ी", "हिंट", "कैरेक्टर", "फाइट", "हिस्ट्री", "सर्वेंट्स", "लिटरली", "शॉक".
-- Talk TO the viewer, in flowing connected sentences joined by "लेकिन", "और इसलिए", "जिसके कारण से", "और ऊपर से", "तभी", "देखिए". Natural storytelling tense like the sample (past with some present), never robotic or formal/literary Hindi.
+const NARRATION_STYLE = `NARRATION STYLE - Hindi manhwa explanation video: a friendly YouTube storyteller talking straight to the viewer.
+- Casual spoken Hindi in Devanagari. English words people really say stay English but are written in Devanagari (ग्लो अप, किंगडम, ट्विस्ट, ईज़ी, हिंट, कैरेक्टर, फाइट, सिस्टम, पावर, लिटरली, शॉक).
+- Flowing, connected sentences joined by words like "लेकिन", "और इसलिए", "जिसके कारण से", "और ऊपर से", "तभी", "देखिए". Natural storytelling tense (mostly past, some present). Never robotic, never formal or literary Hindi.
 - Tell the story: who the character is, what happens, why it matters, what they feel and believe. Do NOT describe pictures, panels, colours or camera. Dialogue becomes narration ("वो बताती है कि…"); at most one short quoted line.
-- Build curiosity: the very first part may open with a hook about the whole chapter ("यह कहानी … की है", a teaser, "चलिए शुरू करते हैं"); NO such opening on later parts. Reveals and "लिटरली"-style emphasis are welcome; end the chapter on a cliffhanger.
-- Every part continues the previous one smoothly — one story told in a single breath. Introduce characters by name the first time and keep names consistent.`;
+- Build curiosity with reveals and emphasis. ONLY the very first part of a chapter may open with a hook about the whole chapter; every later part simply continues the story - no greetings, no re-introduction. End the chapter on a cliffhanger.
+- Every part continues the previous one smoothly - one story told in a single breath. Use ONLY the characters, names and events that are in the provided text/images - never invent plot, never reuse details from these instructions.`;
 
 const STORY_BODY =
   `For EVERY page of this comic chapter, write that page's part of the story as a voiceover paragraph, 3-5 sentences (~50-90 words) — together all pages must read as ONE continuous story. Never mention panels, pages, images or formatting inside the story text. Write every story in HINDI (Devanagari script).
@@ -204,7 +204,7 @@ export async function generateChapterStories(
     chunk
       .map((p) => `=== PAGE ${p.order} ===\n${(p.extractedText || '').trim() || '(no text)'}`)
       .join('\n\n') +
-    `\n\n${STORY_TASK(chunk.length, `${chunk[0].order} to ${chunk[chunk.length - 1].order}`)}`;
+    `\n\n${chunk[0].order > 1 ? 'These pages CONTINUE the chapter - do not open with a hook or introduction. ' : ''}${STORY_TASK(chunk.length, `${chunk[0].order} to ${chunk[chunk.length - 1].order}`)}`;
 
   /**
    * Ollama: batched — local models lose track (and truncate JSON) when asked
@@ -218,6 +218,17 @@ export async function generateChapterStories(
       const chunk = input.pages.slice(i, i + OLLAMA_CHUNK);
       const stories = parseChapterStories(await generateWithOllama(chunkPrompt(chunk), { format: 'json' }));
       out.push(...stories);
+      // Small local models often skip pages - retry each missing page alone
+      for (const p of chunk) {
+        if (stories.some((s) => s.page === p.order) || !(p.extractedText || '').trim()) continue;
+        try {
+          const one = parseChapterStories(await generateWithOllama(chunkPrompt([p]), { format: 'json' }));
+          const hit = one.find((s) => s.page === p.order) ?? (one.length === 1 ? { ...one[0], page: p.order } : undefined);
+          if (hit) out.push(hit);
+        } catch (e: any) {
+          console.warn(`[story] ollama retry for page ${p.order} failed:`, e?.message || e);
+        }
+      }
     }
     return out;
   };
@@ -277,6 +288,12 @@ export async function generateAlignedSceneNarration(ctx: {
   action: string;
   nextText?: string;
   previousNarrations?: string[];
+  /** Earlier chapters' memory block. */
+  memory?: string;
+  /** Names of known characters the vision model saw in THIS scene. */
+  characters?: string[];
+  /** Description of unknown/new characters seen. */
+  newCharacters?: string;
 }): Promise<string> {
   const lines = [
     'You narrate ONE scene of an animated webtoon video. The narration must match exactly what is shown and said in THIS scene.',
@@ -284,6 +301,7 @@ export async function generateAlignedSceneNarration(ctx: {
   if (ctx.seriesTitle) {
     lines.push(`Series: "${ctx.seriesTitle}" - Chapter ${ctx.chapterNumber ?? ''} "${ctx.chapterTitle || ''}"`.trim());
   }
+  if (ctx.memory) lines.push('', ctx.memory);
   if (ctx.pageStory?.trim()) {
     lines.push('', 'Story of the whole page, for plot context ONLY (do NOT retell parts that belong to other scenes):', '"""', ctx.pageStory.trim(), '"""');
   }
@@ -294,6 +312,8 @@ export async function generateAlignedSceneNarration(ctx: {
   }
   lines.push('', `This is scene ${ctx.sceneIndexOnPage} of ${ctx.scenesOnPage} on its page.`);
   lines.push(`What THIS scene shows: ${ctx.action || '(unclear)'}`);
+  if (ctx.characters?.length) lines.push(`Known characters visible in THIS scene (use these exact names): ${ctx.characters.join(', ')}`);
+  if (ctx.newCharacters?.trim()) lines.push(`Other characters visible (not yet named): ${ctx.newCharacters.trim()}`);
   lines.push(ctx.text.trim() ? `Dialogue/text in THIS scene:\n${ctx.text.trim()}` : 'This scene has no dialogue - narrate the action and emotion only.');
   if (ctx.nextText?.trim()) lines.push('', `Dialogue of the NEXT scene (do NOT narrate it here):\n${ctx.nextText.trim()}`);
   lines.push(

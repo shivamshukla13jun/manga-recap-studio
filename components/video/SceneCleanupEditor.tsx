@@ -36,6 +36,7 @@ const BOX_FILL: Record<HideMode, string> = {
   blur: 'rgba(245,158,11,0.35)',
   black: 'rgba(0,0,0,0.85)',
   white: 'rgba(255,255,255,0.85)',
+  fill: 'rgba(34,211,238,0.35)',
 };
 
 export default function SceneCleanupEditor({

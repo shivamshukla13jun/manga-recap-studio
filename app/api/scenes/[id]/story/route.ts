@@ -5,6 +5,7 @@ import { aiConfigured } from '@/lib/ai';
 import { generateSceneStory, generateAlignedSceneNarration } from '@/lib/story';
 import { sceneImageBuffer } from '@/lib/sceneImage';
 import { describeScene } from '@/lib/sceneAlign';
+import { buildMemoryContext, formatCharacters, getKnownCharacters } from '@/lib/memory';
 import { splitStoryForSegments } from '@/lib/storySplit';
 import { keptFraction } from '@/lib/video/cleanup';
 
@@ -58,7 +59,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (body.align) {
       const siblings = await Scene.find({ chapterId: scene.chapterId, pageId: scene.pageId }).sort({ order: 1 }).lean();
       const idx = Math.max(0, siblings.findIndex((x: any) => String(x._id) === String(scene._id)));
-      const seen = await describeScene(await sceneImageBuffer(scene, page));
+      const known = chapter?.seriesId ? await getKnownCharacters(chapter.seriesId) : [];
+      const memory = chapter ? await buildMemoryContext(chapter as any) : '';
+      const seen = await describeScene(await sceneImageBuffer(scene, page), formatCharacters(known));
       const nextScene: any = siblings[idx + 1];
       const narration = await generateAlignedSceneNarration({
         seriesTitle: (series as any)?.title,
@@ -71,6 +74,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         action: seen.action,
         nextText: nextScene?.dialogue || '',
         previousNarrations,
+        memory,
+        characters: seen.characters,
+        newCharacters: seen.newCharacters,
       });
       scene.dialogue = seen.text;
       scene.narrationHi = narration;

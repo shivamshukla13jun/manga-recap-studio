@@ -60,8 +60,26 @@ export default function CleanedImage({ segments, hideBoxes, renderImg, blurPx, i
                     height: `${(b.height / segH) * 100}%`,
                     overflow: 'hidden',
                     backgroundColor: b.mode === 'black' ? '#000' : b.mode === 'white' ? '#fff' : undefined,
+                    borderRadius: b.mode === 'fill' && b.shape !== 'rect' ? '45%' : undefined,
                   }}
                 >
+                  {b.mode === 'fill' &&
+                    (b.rows && b.rows.length ? b.rows : [`${b.color || '#fff'}|${b.color || '#fff'}`]).map((row, ri, all) => {
+                      const [l, rr] = row.split('|');
+                      return (
+                        <div
+                          key={ri}
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            top: `${(ri / all.length) * 100}%`,
+                            height: `${100 / all.length + 0.5}%`,
+                            background: `linear-gradient(90deg, ${l}, ${rr || l})`,
+                          }}
+                        />
+                      );
+                    })}
                   {b.mode === 'blur' &&
                     renderImg({
                       position: 'absolute',

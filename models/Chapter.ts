@@ -21,6 +21,8 @@ export interface IChapterDoc extends Document {
   seriesId: mongoose.Types.ObjectId;
   chapterNumber: number;
   title: string;
+  /** Short Hindi recap of this chapter's story - fed to later chapters. */
+  recap?: string;
   originalCbz?: any;
   editedCbz?: any;
   pages: mongoose.Types.ObjectId[];
@@ -37,6 +39,7 @@ const ChapterSchema = new Schema<IChapterDoc>(
     seriesId: { type: Schema.Types.ObjectId, ref: 'Series', required: true, index: true },
     chapterNumber: { type: Number, required: true },
     title: { type: String, required: true },
+    recap: { type: String, default: '' },
     originalCbz: StoredFileSchema,
     editedCbz: StoredFileSchema,
     pages: [{ type: Schema.Types.ObjectId, ref: 'Page' }],
@@ -49,6 +52,6 @@ const ChapterSchema = new Schema<IChapterDoc>(
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Chapter && !mongoose.models.Chapter.schema.path('originalCbz.objectKey')) mongoose.deleteModel('Chapter');
+if (mongoose.models.Chapter && (!mongoose.models.Chapter.schema.path('originalCbz.objectKey') || !mongoose.models.Chapter.schema.path('recap'))) mongoose.deleteModel('Chapter');
 
 export const Chapter: Model<IChapterDoc> = mongoose.models.Chapter || mongoose.model<IChapterDoc>('Chapter', ChapterSchema);

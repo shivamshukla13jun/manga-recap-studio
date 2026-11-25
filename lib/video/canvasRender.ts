@@ -89,6 +89,23 @@ function drawCleanedImage(
         ctx.filter = `blur(${blurPx}px)`;
         ctx.drawImage(img, 0, sy, iw, sh, left, dy, imgW, dh);
         ctx.restore();
+      } else if (b.mode === 'fill') {
+        ctx.save();
+        ctx.beginPath();
+        const r = b.shape === 'rect' ? 0 : Math.min(bw, bh) * 0.45;
+        (ctx as any).roundRect ? (ctx as any).roundRect(bx, by, bw, bh, r) : ctx.rect(bx, by, bw, bh);
+        ctx.clip();
+        const rows = b.rows && b.rows.length ? b.rows : [`${b.color || '#fff'}|${b.color || '#fff'}`];
+        rows.forEach((row, i) => {
+          const [l, rr] = row.split('|');
+          const g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+          g.addColorStop(0, l);
+          g.addColorStop(1, rr || l);
+          ctx.fillStyle = g;
+          const y0 = by + (bh * i) / rows.length;
+          ctx.fillRect(bx, y0, bw, bh / rows.length + 0.75);
+        });
+        ctx.restore();
       } else {
         ctx.fillStyle = b.mode === 'white' ? '#fff' : '#000';
         ctx.fillRect(bx, by, bw, bh);

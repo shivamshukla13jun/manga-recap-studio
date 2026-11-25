@@ -29,6 +29,7 @@ import {
 } from '@/lib/video/project';
 import { detectBlankGaps, detectSceneSegments, keptFraction, keptSegments, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
 import { splitStoryForSegments } from '@/lib/storySplit';
+import { detectBubbleCleanup, type BubbleCleanup } from '@/lib/video/bubbles';
 import SceneCleanupEditor from '@/components/video/SceneCleanupEditor';
 import { renderVideoToBlob } from '@/lib/video/exportVideo';
 import {
@@ -161,6 +162,11 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   const [detectScenes, setDetectScenes] = useState(() =>
     typeof window !== 'undefined' ? localStorage.getItem('studio-detect-scenes') !== 'off' : true
   );
+  // Mask speech bubbles in the video (the narrator speaks instead)
+  const [hideBubbles, setHideBubbles] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('studio-hide-bubbles') !== 'off' : true
+  );
+  const [bubbleProgress, setBubbleProgress] = useState(false);
 
   // YouTube Publish Panel
   const [showPublishPanel, setShowPublishPanel] = useState(false);
@@ -499,6 +505,48 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     patchScene(scene._id, { narrationHi: data.data.narrationHi, dialogue: data.data.dialogue });
   };
 
+  /** Remove speech bubbles (+ the white space around them) on every scene. */
+  const hideBubblesOnScenes = async (targets: any[]) => {
+    if (!targets.length || bubbleProgress) return;
+    setBubbleProgress(true);
+    const cache = new Map<string, BubbleCleanup>();
+    let changed = 0;
+    try {
+      for (const s of targets) {
+        if (!s.image || !s.imageWidth || !s.imageHeight) continue;
+        let cl = cache.get(s.image);
+        if (!cl) {
+          try {
+            cl = await detectBubbleCleanup(toVideoSrc(s.image), s.imageWidth, s.imageHeight);
+          } catch {
+            cl = { hideBoxes: [], cuts: [] };
+          }
+          cache.set(s.image, cl);
+        }
+        const manual = (s.hideBoxes || []).filter((b: any) => b.mode !== 'fill');
+        const segs = keptSegments(s.cuts);
+        const sourceRange =
+          s.sourceRange || (segs.length ? { top: segs[0].start, bottom: segs[segs.length - 1].end } : { top: 0, bottom: 1 });
+        const merged = normalizeCuts([...(s.cuts || []), ...cl.cuts]);
+        const patch: Record<string, any> = { hideBoxes: [...manual, ...cl.hideBoxes], sourceRange };
+        // normalizeCuts() returns [] when everything would be cut - keep the old cuts then
+        if (merged.length) {
+          const effH = s.imageHeight * keptFraction(merged);
+          Object.assign(patch, {
+            cuts: merged,
+            camera: defaultCamera(aspect, s.imageWidth, effH),
+          });
+        }
+        patchScene(s._id, patch);
+        if (cl.hideBoxes.length || cl.cuts.length) changed++;
+      }
+      setAiGenMessage(`Speech bubbles removed in ${changed}/${targets.length} scenes — press Save to keep it`);
+      setTimeout(() => setAiGenMessage(''), 8000);
+    } finally {
+      setBubbleProgress(false);
+    }
+  };
+
   /** Match narration to what each scene really shows/says, scene by scene in order. */
   const alignScenes = async (targets: any[]) => {
     const ordered = [...targets].sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -620,6 +668,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       await refreshOcrResults();
       setAiGenMessage(
         `Cinematic stories written for ${data.data.stories} pages via ${data.data.provider === 'ollama' ? 'Ollama' : 'Gemini'} ${data.data.scenesUpdated ? ` (${data.data.scenesUpdated} scenes updated)` : ' — now add pages to video to split them into scenes'}` +
+          (data.data.memoryUpdated ? ' — chapter remembered for next chapters' : '') +
           (data.data.fallbackReason ? ` — fell back: ${data.data.fallbackReason}` : '')
       );
       setTimeout(() => setAiGenMessage(''), 6000);
@@ -870,21 +919,40 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             // detection is best-effort — fall back to a single full-page scene
           }
         }
+        let cleanup: BubbleCleanup = { hideBoxes: [], cuts: [] };
+        if (hideBubbles) {
+          setAddProgress(`Page ${i + 1}/${ordered.length}: removing speech bubbles…`);
+          try {
+            cleanup = await detectBubbleCleanup(toVideoSrc(image), size.width, size.height);
+          } catch {
+            // best-effort — scenes are still added with the bubbles visible
+          }
+        }
+        // Keep only scenes that still show something after the white space / bubbles are cut
+        const overlap = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+        const live = segments
+          .map((seg) => ({
+            seg,
+            kept: seg.bottom - seg.top - cleanup.cuts.reduce((n, c) => n + overlap(seg.top, seg.bottom, c.top, c.bottom), 0),
+          }))
+          .filter((x) => x.kept >= 0.02);
+        if (live.length === 0) continue;
         const storyParts = splitStoryForSegments(
           page.aiStory || page.extractedTextHi || '',
-          segments.map((s) => s.bottom - s.top)
+          live.map((x) => x.kept)
         );
 
-        for (let k = 0; k < segments.length; k++) {
-          const seg = segments[k];
+        for (let k = 0; k < live.length; k++) {
+          const seg = live[k].seg;
           setAddProgress(
-            `Adding page ${i + 1}/${ordered.length}${segments.length > 1 ? ` — scene ${k + 1}/${segments.length}` : ''}…`
+            `Adding page ${i + 1}/${ordered.length}${live.length > 1 ? ` — scene ${k + 1}/${live.length}` : ''}…`
           );
-          const effH = size.height * (seg.bottom - seg.top);
           const cuts = normalizeCuts([
             ...(seg.top > 0.0005 ? [{ top: 0, bottom: seg.top }] : []),
             ...(seg.bottom < 0.9995 ? [{ top: seg.bottom, bottom: 1 }] : []),
+            ...cleanup.cuts,
           ]);
+          const effH = size.height * keptFraction(cuts);
           const res = await fetch('/api/scenes', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -892,7 +960,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               chapterId,
               pageId: page._id,
               order: nextOrder(created.length),
-              title: segments.length > 1 ? `Page ${page.order} · S${k + 1}` : `Page ${page.order}`,
+              title: live.length > 1 ? `Page ${page.order} · S${k + 1}` : `Page ${page.order}`,
               narration: '',
               narrationHi: storyParts[k] || '',
               dialogue: '',
@@ -902,6 +970,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               imageWidth: size.width,
               imageHeight: size.height,
               cuts,
+              sourceRange: { top: seg.top, bottom: seg.bottom },
+              hideBoxes: cleanup.hideBoxes,
               camera: defaultCamera(aspect, size.width, effH),
               effects: 'none',
               visualEffect: 'none',
@@ -1562,6 +1632,28 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               >
                 <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Match narration to scenes</span>
+              </button>
+              <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hideBubbles}
+                  onChange={(e) => {
+                    setHideBubbles(e.target.checked);
+                    localStorage.setItem('studio-hide-bubbles', e.target.checked ? 'on' : 'off');
+                  }}
+                  className="accent-indigo-500"
+                />
+                Hide speech bubbles in the video
+              </label>
+              <button
+                type="button"
+                onClick={() => hideBubblesOnScenes(scenes)}
+                disabled={bubbleProgress || batchAdding || scenes.length === 0}
+                className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
+                title="Detect speech bubbles on every scene and mask them (you can still fine-tune with the Hide Box tool)"
+              >
+                {bubbleProgress ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3.5 h-3.5 text-cyan-400" />}
+                <span>Hide bubbles on all scenes</span>
               </button>
               <div>
                 <label className="block text-[10px] font-semibold text-neutral-400 uppercase mb-1">

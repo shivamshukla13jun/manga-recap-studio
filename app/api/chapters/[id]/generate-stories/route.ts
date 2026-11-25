@@ -8,6 +8,7 @@ import { getFileBuffer } from '@/lib/minio';
 import { aiConfigured, getAiProvider } from '@/lib/ai';
 import { generateChapterStories } from '@/lib/story';
 import { splitStoryForSegments } from '@/lib/storySplit';
+import { buildMemoryContext, updateChapterMemory } from '@/lib/memory';
 import { keptFraction } from '@/lib/video/cleanup';
 
 export const dynamic = 'force-dynamic';
@@ -99,6 +100,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       seriesTitle: (series as any)?.title,
       chapterTitle: chapter.title,
       chapterNumber: chapter.chapterNumber,
+      memory: await buildMemoryContext(chapter as any),
     });
     if (!stories.length) {
       return NextResponse.json({ success: false, error: 'AI returned no stories' }, { status: 502 });
@@ -129,9 +131,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
 
+    // Remember this chapter (recap + characters) for the chapters that follow
+    const memoryUpdated = await updateChapterMemory(chapterId).catch((e) => {
+      console.warn('[generate-stories] memory update failed:', e?.message || e);
+      return false;
+    });
+
     return NextResponse.json({
       success: true,
-      data: { stories: stories.length, pagesUpdated, scenesUpdated, provider, fallbackReason },
+      data: { stories: stories.length, pagesUpdated, scenesUpdated, provider, fallbackReason, memoryUpdated },
     });
   } catch (error: any) {
     console.error('Chapter story generation error:', error);
