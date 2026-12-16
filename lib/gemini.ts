@@ -156,6 +156,47 @@ export async function generateWithGemini(prompt: string): Promise<string> {
   throw lastErr || new Error('All Gemini keys/models returned empty responses');
 }
 
+/**
+ * Nano Banana image generation (gemini-2.5-flash-image) — same key chain as
+ * generateWithGemini. Returns the raw image bytes (PNG), or throws.
+ */
+export async function generateGeminiImage(prompt: string): Promise<Buffer> {
+  const { GeminiKey } = await db();
+  const keys = await getGeminiKeys();
+  if (!keys.length) throw new Error('No Gemini keys configured');
+  const { GoogleGenAI } = await import('@google/genai');
+  const model = 'gemini-2.5-flash-image';
+  const mark = (id: any, patch: Record<string, any>) =>
+    GeminiKey.updateOne({ _id: id }, { $set: patch }).catch(() => {});
+
+  let lastErr: any = null;
+  for (const k of keys) {
+    const ai = new GoogleGenAI({ apiKey: k.key });
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: { responseModalities: ['IMAGE'] } as any,
+      });
+      const parts: any[] = (res as any).candidates?.[0]?.content?.parts || [];
+      const img = parts.find((p) => p.inlineData?.data);
+      if (img) {
+        if (k.lastError) mark(k._id, { lastError: '', lastErrorAt: null });
+        return Buffer.from(img.inlineData.data, 'base64');
+      }
+      lastErr = new Error('Model returned no image part');
+    } catch (e: any) {
+      lastErr = e;
+      if (isAuthError(e)) {
+        mark(k._id, { disabled: true, lastError: 'invalid', lastErrorAt: new Date() });
+        continue;
+      }
+      if (isQuotaError(e)) mark(k._id, { lastError: 'quota', lastErrorAt: new Date() });
+    }
+  }
+  throw lastErr || new Error('All Gemini keys failed to generate an image');
+}
+
 /* ------------------------------------------------------------------ */
 /* PDF input — Gemini reads the document visually, so story generation  */
 /* works on scanned/image-only chapters too.                            */

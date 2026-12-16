@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, use } from 'react';
 import Navbar from '@/components/Navbar';
 import Link from 'next/link';
-import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle, Check, X, Sparkles, CheckSquare, Square } from 'lucide-react';
+import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle, Check, X, Sparkles, CheckSquare, Square, ImagePlus } from 'lucide-react';
 import { formatBytes } from '@/lib/uploadWithProgress';
 import { extractCbzInBrowser, ClientPage } from '@/lib/cbzClient';
 import { extractPdfInBrowser } from '@/lib/pdfClient';
@@ -20,6 +20,26 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [inLibrary, setInLibrary] = useState(false);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  const [coverUploading, setCoverUploading] = useState(false);
+
+  const handleCoverUpdate = async (file?: File | null) => {
+    if (!file || coverUploading) return;
+    setCoverUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('cover', file);
+      const res = await fetch(`/api/series/${seriesId}/cover`, { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Cover update failed');
+      setSeries((prev: any) => (prev ? { ...prev, ...data.data } : prev));
+    } catch (e: any) {
+      alert(e.message || 'Cover update failed');
+    } finally {
+      setCoverUploading(false);
+      if (coverInputRef.current) coverInputRef.current.value = '';
+    }
+  };
 
   // Chapter file upload state (.cbz or .pdf)
   const fileRef = useRef<HTMLInputElement>(null);
@@ -384,7 +404,7 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
         <div className="absolute inset-0 bg-gradient-to-t from-neutral-950 via-neutral-950/70 to-transparent" />
 
         <div className="absolute inset-x-0 bottom-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-8 flex flex-col sm:flex-row items-start sm:items-end gap-6">
-          <div className="relative w-36 sm:w-48 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl border-4 border-neutral-900 flex-shrink-0 bg-neutral-900">
+          <div className="relative w-36 sm:w-48 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl border-4 border-neutral-900 flex-shrink-0 bg-neutral-900 group">
             {series.coverImage ? (
               <img
                 src={series.coverImage}
@@ -397,6 +417,23 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
                 <BookOpen className="w-10 h-10" />
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => coverInputRef.current?.click()}
+              disabled={coverUploading}
+              className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1.5 text-white text-xs font-semibold"
+              title="Change cover image"
+            >
+              {coverUploading ? <Loader2 className="w-6 h-6 animate-spin" /> : <ImagePlus className="w-6 h-6" />}
+              <span>{coverUploading ? 'Uploading…' : 'Change cover'}</span>
+            </button>
+            <input
+              ref={coverInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => handleCoverUpdate(e.target.files?.[0])}
+            />
           </div>
           <div className="flex-1">
             <div className="flex flex-wrap items-center gap-2 mb-2">

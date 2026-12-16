@@ -7,6 +7,8 @@
  */
 
 export type CutBand = { top: number; bottom: number };
+/** Left/right edge margins removed from the image (fractions of ORIGINAL width). */
+export type CropX = { left: number; right: number };
 export type HideMode = 'blur' | 'black' | 'white' | 'fill';
 /** `fill` = auto-detected speech bubble painted with `color` (ellipse or rect). */
 export type HideBox = {
@@ -47,6 +49,19 @@ export function normalizeCuts(cuts: CutBand[] | undefined | null): CutBand[] {
   return merged.map((c) => ({ top: round5(c.top), bottom: round5(c.bottom) }));
 }
 
+export function normalizeCropX(cropX: CropX | undefined | null): CropX {
+  let left = clamp01(cropX?.left || 0);
+  let right = clamp01(cropX?.right || 0);
+  // Never allow the whole image width to be cropped away
+  if (1 - left - right < MIN_KEPT) {
+    const over = left + right - (1 - MIN_KEPT);
+    left = Math.max(0, left - over / 2);
+    right = Math.max(0, right - over / 2);
+    if (1 - left - right < MIN_KEPT) return { left: 0, right: 0 };
+  }
+  return { left: round5(left), right: round5(right) };
+}
+
 export function normalizeHideBoxes(boxes: HideBox[] | undefined | null): HideBox[] {
   return (boxes || [])
     .map((b) => {
@@ -82,6 +97,12 @@ export function keptSegments(cuts: CutBand[] | undefined | null): Segment[] {
 /** Fraction of the original height that remains after cuts. */
 export const keptFraction = (cuts: CutBand[] | undefined | null) =>
   keptSegments(cuts).reduce((s, seg) => s + seg.end - seg.start, 0);
+
+/** Fraction of the original width that remains after left/right crop. */
+export const keptXFraction = (cropX: CropX | undefined | null) => {
+  const c = normalizeCropX(cropX);
+  return 1 - c.left - c.right;
+};
 
 /** Row-level analysis shared by the gap/scene detectors — which rows are a
  *  single flat colour (panel gutters) and what that colour is. */
@@ -122,6 +143,114 @@ async function analyzeRows(src: string, iw: number, ih: number) {
     blank[y] = deviating <= W * 0.01;
   }
   return { blank, rowMean, W, H };
+}
+
+/**
+ * Detect blank side margins (empty white/colour gutters on the left and right
+ * edges) and return the cropX that removes them. Only uniform columns at the
+ * very edges are cropped — content is never touched.
+ */
+export async function detectBlankSides(src: string, iw: number, ih: number): Promise<CropX> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = 'anonymous';
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Image failed to load for analysis'));
+    el.src = src;
+  });
+
+  const H = 160;
+  const W = Math.min(4000, Math.max(1, Math.round((H * iw) / ih)));
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas not supported');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(img, 0, 0, W, H);
+  const { data } = ctx.getImageData(0, 0, W, H);
+
+  // A column is "blank" if nearly all of its pixels share one colour.
+  const colBlank: boolean[] = new Array(W);
+  for (let x = 0; x < W; x++) {
+    const lum = (y: number) => {
+      const i = (y * W + x) * 4;
+      return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    };
+    let sum = 0;
+    for (let y = 0; y < H; y++) sum += lum(y);
+    const mean = sum / H;
+    let deviating = 0;
+    for (let y = 0; y < H; y++) if (Math.abs(lum(y) - mean) > 24) deviating++;
+    colBlank[x] = deviating <= H * 0.01;
+  }
+
+  let left = 0;
+  while (left < W && colBlank[left]) left++;
+  let right = 0;
+  while (right < W - left && colBlank[W - 1 - right]) right++;
+
+  const minCols = Math.max(3, Math.round(W * 0.005)); // ignore sub-0.5% slivers
+  return normalizeCropX({
+    left: left >= minCols ? left / W : 0,
+    right: right >= minCols ? right / W : 0,
+  });
+}
+
+/**
+ * Sample the colours beside a hide box so a `fill` box blends into the art:
+ * returns `rows` ("#left|#right" per row, top → bottom across the box height)
+ * plus a flat `color` fallback. Boxes on an edge mirror the inner edge's
+ * colour so a side stripe gets covered by the panel's own edge colour.
+ */
+export async function sampleFillRows(
+  src: string,
+  iw: number,
+  ih: number,
+  box: { x: number; y: number; width: number; height: number },
+  rowCount = 24
+): Promise<{ rows: string[]; color: string }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = 'anonymous';
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Image failed to load for analysis'));
+    el.src = src;
+  });
+
+  const W = 240;
+  const H = Math.min(2000, Math.max(1, Math.round((W * ih) / iw)));
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas not supported');
+  ctx.drawImage(img, 0, 0, W, H);
+  const { data } = ctx.getImageData(0, 0, W, H);
+
+  const hexAt = (x: number, y: number) => {
+    const i = ((Math.min(H - 1, Math.max(0, Math.round(y))) * W) + Math.min(W - 1, Math.max(0, Math.round(x)))) * 4;
+    return '#' + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+  };
+
+  const bx0 = box.x * W;
+  const bx1 = (box.x + box.width) * W;
+  const by0 = box.y * H;
+  const by1 = (box.y + box.height) * H;
+  const atLeftEdge = bx0 < 1.5;
+  const atRightEdge = bx1 > W - 1.5;
+  const sxL = bx0 - 3;
+  const sxR = bx1 + 2;
+
+  const rows: string[] = [];
+  for (let r = 0; r < rowCount; r++) {
+    const y = by0 + ((r + 0.5) / rowCount) * Math.max(1, by1 - by0);
+    const l = atLeftEdge ? hexAt(sxR, y) : hexAt(sxL, y);
+    const rr = atRightEdge ? hexAt(sxL, y) : hexAt(sxR, y);
+    rows.push(`${l}|${rr}`);
+  }
+  return { rows, color: rows[Math.floor(rows.length / 2)].split('|')[0] };
 }
 
 /** Runs of same-colour blank rows ≥ minRows tall, as {top, bottom} row pairs. */

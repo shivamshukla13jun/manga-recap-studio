@@ -12,7 +12,7 @@ import { join } from 'path';
 import { randomUUID } from 'crypto';
 import sharp from 'sharp';
 import { getFileBuffer, uploadFile, fileUrl } from '@/lib/minio';
-import { keptSegments, keptFraction } from '@/lib/video/cleanup';
+import { keptSegments, keptFraction, normalizeCropX } from '@/lib/video/cleanup';
 import { FPS, FRAME_SIZE, type Aspect, clampKeyframe, visibleHalf } from '@/lib/video/camera';
 import { sceneCamera, effectiveImageHeight } from '@/lib/video/project';
 import { cleanAudioBuffer } from '@/lib/audioClean';
@@ -27,18 +27,24 @@ function keyFromUrl(url?: string): string {
   return m ? decodeURIComponent(m[1]) : '';
 }
 
-/** Build the cleaned (cuts-applied) scene image at full resolution. */
+/** Build the cleaned (cuts + left/right crop applied) scene image at full resolution. */
 async function buildCleanedImage(
   imageBuffer: Buffer,
-  cuts?: { top: number; bottom: number }[]
+  cuts?: { top: number; bottom: number }[],
+  cropX?: { left: number; right: number }
 ): Promise<{ buffer: Buffer; width: number; height: number }> {
   const meta = await sharp(imageBuffer).metadata();
   const iw = meta.width || 1;
   const ih = meta.height || 1;
 
+  const cx = normalizeCropX(cropX);
+  const x0 = Math.min(iw - 1, Math.round(cx.left * iw));
+  const keptW = Math.min(iw - x0, Math.max(1, Math.round(iw * (1 - cx.left - cx.right))));
+  const hasCrop = x0 > 0 || keptW < iw;
+
   const segs = keptSegments(cuts);
-  // If no effective cuts, return as-is
-  if (segs.length === 1 && segs[0].start <= 0.001 && segs[0].end >= 0.999) {
+  // If no effective cuts or crop, return as-is
+  if (!hasCrop && segs.length === 1 && segs[0].start <= 0.001 && segs[0].end >= 0.999) {
     return { buffer: imageBuffer, width: iw, height: ih };
   }
 
@@ -48,13 +54,13 @@ async function buildCleanedImage(
     const top = Math.max(0, Math.min(ih - 1, Math.round(seg.start * ih)));
     const h = Math.min(ih - top, Math.max(1, Math.round((seg.end - seg.start) * ih)));
     parts.push({
-      buf: await sharp(imageBuffer).extract({ left: 0, top, width: iw, height: h }).png().toBuffer(),
+      buf: await sharp(imageBuffer).extract({ left: x0, top, width: keptW, height: h }).png().toBuffer(),
       h,
     });
     totalH += h;
   }
   if (!parts.length) return { buffer: imageBuffer, width: iw, height: ih };
-  if (parts.length === 1) return { buffer: parts[0].buf, width: iw, height: parts[0].h };
+  if (parts.length === 1) return { buffer: parts[0].buf, width: keptW, height: parts[0].h };
 
   let y = 0;
   const composites = parts.map((p) => {
@@ -63,13 +69,13 @@ async function buildCleanedImage(
     return item;
   });
   const result = await sharp({
-    create: { width: iw, height: totalH, channels: 3, background: '#000000' },
+    create: { width: keptW, height: totalH, channels: 3, background: '#000000' },
   })
     .composite(composites)
     .jpeg({ quality: 95 })
     .toBuffer();
 
-  return { buffer: result, width: iw, height: totalH };
+  return { buffer: result, width: keptW, height: totalH };
 }
 
 /* ------------------------------------------------------------------ */
@@ -184,7 +190,7 @@ export async function renderWithFFmpeg(
 
       // Download and apply cuts
       const raw = await getFileBuffer(imgKey);
-      const { buffer: cleaned, width: cw, height: ch } = await buildCleanedImage(raw, s.cuts);
+      const { buffer: cleaned, width: cw, height: ch } = await buildCleanedImage(raw, s.cuts, s.cropX);
 
       const imgPath = join(workDir, `scene_${i}.jpg`);
       await writeFile(imgPath, cleaned);

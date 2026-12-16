@@ -41,6 +41,8 @@ export interface ISceneDoc extends Document {
     steps?: number;
   };
   cuts?: { top: number; bottom: number }[];
+  /** Left/right edge margins cropped off the image (fractions of original width). */
+  cropX?: { left: number; right: number };
   /** The scene's panel range in the original image (before bubble/white cuts) - used to read its dialogue. */
   sourceRange?: { top: number; bottom: number };
   /** What the vision model read in this scene (text, action, characters). */
@@ -106,6 +108,7 @@ const SceneSchema = new Schema<ISceneDoc>(
       default: [],
     },
     sourceRange: { type: new Schema({ top: Number, bottom: Number }, { _id: false }) },
+    cropX: { type: new Schema({ left: Number, right: Number }, { _id: false }) },
     seen: { type: Schema.Types.Mixed },
     hideBoxes: {
       type: [
@@ -121,6 +124,6 @@ const SceneSchema = new Schema<ISceneDoc>(
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('audioOriginal.objectKey') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange') || !mongoose.models.Scene.schema.path('seen'))) mongoose.deleteModel('Scene');
+if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('audioOriginal.objectKey') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange') || !mongoose.models.Scene.schema.path('cropX') || !mongoose.models.Scene.schema.path('seen'))) mongoose.deleteModel('Scene');
 
 export const Scene: Model<ISceneDoc> = mongoose.models.Scene || mongoose.model<ISceneDoc>('Scene', SceneSchema);

@@ -56,6 +56,14 @@ function drawCleanedImage(
   const kept = segments.reduce((s, seg) => s + seg.end - seg.start, 0) || 1;
   const iw = img.width || 1;
   const ih = img.height || 1;
+  // Left/right crop: draw only the kept x-range of the source image.
+  const cropL = scene.cropX?.left || 0;
+  const cropW = Math.max(0.01, 1 - cropL - (scene.cropX?.right || 0));
+  const sx0 = cropL * iw;
+  const sw = cropW * iw;
+  // Hide boxes are in ORIGINAL coords — remap into the cropped image.
+  const boxX = (x: number) => (x - cropL) / cropW;
+  const boxW = (w: number) => w / cropW;
   // Panels get a light enhancement pass always (pops color/contrast like a graded recap video)
   const ENHANCE = 'contrast(1.07) saturate(1.15) brightness(1.02)';
   const filter = `${ENHANCE} ${FILTERS[scene.visualFx] || ''}`.trim();
@@ -74,13 +82,14 @@ function drawCleanedImage(
     const dh = (segH / kept) * imgH;
     ctx.save();
     ctx.filter = filter;
-    ctx.drawImage(img, 0, sy, iw, sh, left, dy, imgW, dh);
+    ctx.drawImage(img, sx0, sy, sw, sh, left, dy, imgW, dh);
     ctx.restore();
 
     for (const b of scene.hideBoxes || []) {
       if (!(b.y < seg.end && b.y + b.height > seg.start)) continue;
-      const bx = left + b.x * imgW;
-      const bw = b.width * imgW;
+      if (b.x + b.width <= cropL || b.x >= cropL + cropW) continue;
+      const bx = left + boxX(b.x) * imgW;
+      const bw = boxW(b.width) * imgW;
       const by = dy + ((b.y - seg.start) / segH) * dh;
       const bh = (b.height / segH) * dh;
       if (b.mode === 'blur') {
@@ -89,7 +98,7 @@ function drawCleanedImage(
         ctx.rect(bx, by, bw, bh);
         ctx.clip();
         ctx.filter = `blur(${blurPx}px)`;
-        ctx.drawImage(img, 0, sy, iw, sh, left, dy, imgW, dh);
+        ctx.drawImage(img, sx0, sy, sw, sh, left, dy, imgW, dh);
         ctx.restore();
       } else if (b.mode === 'fill') {
         ctx.save();

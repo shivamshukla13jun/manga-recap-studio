@@ -3,7 +3,7 @@ import { connectDB } from '@/lib/mongodb';
 import { SocialAccount, SocialPlatform } from '@/models/SocialAccount';
 import { SocialUpload } from '@/models/SocialUpload';
 import { YouTubeAccount } from '@/models/YouTubeAccount';
-import { getValidAccessToken as getYTToken, uploadVideoToYouTube } from '@/lib/youtube';
+import { getValidAccessToken as getYTToken, uploadVideoToYouTube, setYouTubeThumbnail } from '@/lib/youtube';
 import { getPlatformLib } from '@/lib/social';
 
 export const dynamic = 'force-dynamic';
@@ -28,6 +28,9 @@ export async function POST(req: NextRequest) {
     await connectDB();
     const buffer = Buffer.from(await file.arrayBuffer());
     const mimeType = file.type || 'video/mp4';
+    const thumbFile = formData.get('thumbnail') as File | null;
+    const thumbBuf = thumbFile ? Buffer.from(await thumbFile.arrayBuffer()) : null;
+    const thumbMime = thumbFile?.type || 'image/png';
 
     // Build upload document with all targets
     const targets: any[] = [];
@@ -97,6 +100,10 @@ export async function POST(req: NextRequest) {
           madeForKids: meta.madeForKids,
         });
         const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        if (thumbBuf) {
+          try { await setYouTubeThumbnail(accessToken, videoId, thumbBuf, thumbMime); }
+          catch (e: any) { console.warn(`[youtube] thumbnail set failed for ${videoId}: ${e.message}`); }
+        }
         if (target) { target.status = 'done'; target.postId = videoId; target.postUrl = watchUrl; }
         results.push({ platform: 'youtube', displayName: account.channelTitle, success: true, postId: videoId, postUrl: watchUrl });
       } catch (err: any) {

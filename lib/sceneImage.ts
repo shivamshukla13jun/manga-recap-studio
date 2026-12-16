@@ -4,7 +4,7 @@
  */
 import sharp from 'sharp';
 import { getFileBuffer } from '@/lib/minio';
-import { keptSegments } from '@/lib/video/cleanup';
+import { keptSegments, normalizeCropX } from '@/lib/video/cleanup';
 
 function keyFromUrl(url?: string): string {
   const m = (url || '').match(/\/api\/files\/(.+?)(?:\?|$)/);
@@ -20,6 +20,10 @@ export async function sceneImageBuffer(scene: any, page?: any): Promise<Buffer> 
   const h = meta.height || 0;
   if (!w || !h) throw new Error('Could not read scene image');
 
+  const cx = normalizeCropX(scene.cropX);
+  const x0 = Math.min(w - 1, Math.round(cx.left * w));
+  const keptW = Math.min(w - x0, Math.max(1, Math.round(w * (1 - cx.left - cx.right))));
+
   const parts: Buffer[] = [];
   const sr = scene.sourceRange;
   const segs =
@@ -29,14 +33,14 @@ export async function sceneImageBuffer(scene: any, page?: any): Promise<Buffer> 
   for (const seg of segs) {
     const top = Math.max(0, Math.min(h - 1, Math.round(seg.start * h)));
     const height = Math.min(h - top, Math.max(1, Math.round((seg.end - seg.start) * h)));
-    parts.push(await sharp(src).extract({ left: 0, top, width: w, height }).toBuffer());
+    parts.push(await sharp(src).extract({ left: x0, top, width: keptW, height }).toBuffer());
   }
   let img = parts[0] ?? src;
   if (parts.length > 1) {
     const metas = await Promise.all(parts.map((b) => sharp(b).metadata()));
     const total = metas.reduce((s, m) => s + (m.height || 0), 0);
     let y = 0;
-    img = await sharp({ create: { width: w, height: total, channels: 3, background: '#ffffff' } })
+    img = await sharp({ create: { width: keptW, height: total, channels: 3, background: '#ffffff' } })
       .composite(
         parts.map((input, i) => {
           const top = y;

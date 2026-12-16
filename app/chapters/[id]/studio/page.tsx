@@ -21,13 +21,14 @@ import {
   buildVideoProps,
   computeTimeline,
   effectiveImageHeight,
+  effectiveImageWidth,
   loadImageSize,
   sceneCamera,
   sceneIndexAtFrame,
   toVideoSrc,
   TRANSITION_OPTIONS,
 } from '@/lib/video/project';
-import { detectBlankGaps, detectSceneSegments, keptFraction, keptSegments, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
+import { detectBlankGaps, detectBlankSides, detectSceneSegments, keptFraction, keptSegments, keptXFraction, normalizeCropX, normalizeCuts, normalizeHideBoxes } from '@/lib/video/cleanup';
 import { fillGaps, splitStoryForSegments } from '@/lib/storySplit';
 import { MIN_WORDS_PER_SCENE, countWords, narrationSeconds } from '@/lib/video/pacing';
 import { detectBubbleCleanup, type BubbleCleanup } from '@/lib/video/bubbles';
@@ -421,12 +422,13 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     scenes.forEach((s) => {
       if (!s.imageWidth || !s.imageHeight) return;
       patchScene(s._id, {
-        camera: presetCamera(preset, aspect, s.imageWidth, effectiveImageHeight(s), s.camera),
+        camera: presetCamera(preset, aspect, effectiveImageWidth(s), effectiveImageHeight(s), s.camera),
       });
     });
   };
 
-  /** Detect blank gaps on every page and cut them, then re-fit camera + duration. */
+  /** Detect blank gaps + blank side margins on every page and cut/crop them,
+      then re-fit camera + duration. */
   const autoCutBlankGapsAll = async (list?: any[], silent?: boolean) => {
     const targets = (list || scenes).filter((s) => s.image && s.imageWidth && s.imageHeight);
     if (targets.length === 0 || autoCutProgress) return;
@@ -435,14 +437,20 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     for (const s of targets) {
       try {
         const gaps = await detectBlankGaps(toVideoSrc(s.image), s.imageWidth, s.imageHeight);
-        if (gaps.length) {
+        const sides = await detectBlankSides(toVideoSrc(s.image), s.imageWidth, s.imageHeight);
+        const cuts = gaps.length ? normalizeCuts([...(s.cuts || []), ...gaps]) : s.cuts;
+        const cropX = sides.left || sides.right
+          ? normalizeCropX({ left: Math.max(s.cropX?.left || 0, sides.left), right: Math.max(s.cropX?.right || 0, sides.right) })
+          : s.cropX;
+        if (gaps.length || sides.left || sides.right) {
           found++;
-          const cuts = normalizeCuts([...(s.cuts || []), ...gaps]);
+          const next = { ...s, cuts, cropX };
           const effH = s.imageHeight * keptFraction(cuts);
           patchScene(s._id, {
             cuts,
-            duration: defaultDurationSeconds(aspect, s.imageWidth, effH),
-            camera: defaultCamera(aspect, s.imageWidth, effH),
+            cropX,
+            duration: defaultDurationSeconds(aspect, effectiveImageWidth(next), effH),
+            camera: defaultCamera(aspect, effectiveImageWidth(next), effH),
           });
         }
       } catch {
@@ -451,7 +459,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       setAutoCutProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
     }
     setAutoCutProgress(null);
-    if (found === 0 && !silent) alert('No large blank gaps found on any page.');
+    if (found === 0 && !silent) alert('No large blank gaps or side margins found on any page.');
   };
 
   /** Apply a single field (duration / transition / effects / visualEffect) to every scene. */
@@ -472,7 +480,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
         effects: pick.effects,
         visualEffect: pick.visualEffect,
         transition: pick.transition,
-        camera: presetCamera(pick.camera, aspect, s.imageWidth, effectiveImageHeight(s)),
+        camera: presetCamera(pick.camera, aspect, effectiveImageWidth(s), effectiveImageHeight(s)),
       });
     });
     setAudioCleanMsg(
@@ -716,7 +724,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           const effH = s.imageHeight * keptFraction(merged);
           Object.assign(patch, {
             cuts: merged,
-            camera: defaultCamera(aspect, s.imageWidth, effH),
+            camera: defaultCamera(aspect, effectiveImageWidth(s), effH),
           });
         }
         patchScene(s._id, patch);
@@ -931,7 +939,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     targets.forEach((s) => {
       if (!s.imageWidth || !s.imageHeight) return;
       patchScene(s._id, {
-        camera: presetCamera(p.camera, aspect, s.imageWidth, effectiveImageHeight(s)),
+        camera: presetCamera(p.camera, aspect, effectiveImageWidth(s), effectiveImageHeight(s)),
         effects: p.effects,
         visualEffect: p.visual,
         transition: p.transition,
@@ -960,7 +968,19 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       a.download = `${(chapter?.title || 'video').replace(/[^a-z0-9]+/gi, '_')}_${aspect.replace(':', 'x')}_${Date.now()}.mp4`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
-      setExportLabel('Done — MP4 downloaded');
+      setExportLabel('Done — MP4 downloaded, saving to chapter…');
+      // Persist it as the chapter's renderVideo — the export already has all
+      // FX/audio mixed, so it IS the final video.
+      const fd = new FormData();
+      fd.append('video', new File([blob], `render_${aspect.replace(':', 'x')}.mp4`, { type: 'video/mp4' }));
+      fd.append('aspect', aspect);
+      const upRes = await fetch(`/api/chapters/${chapterId}/render/upload`, { method: 'POST', body: fd });
+      const upData = await upRes.json().catch(() => null);
+      if (upData?.success) {
+        setChapter((prev: any) => ({ ...prev, renderVideo: upData.data.renderVideo, renderStatus: 'done' }));
+        setRenderVideoUrl(upData.data.renderVideo?.url || null);
+      }
+      setExportLabel(upData?.success ? 'Done — MP4 downloaded & saved' : 'Done — MP4 downloaded (save failed)');
       setTimeout(() => setExportLabel(''), 6000);
     } catch (e: any) {
       if (!controller.signal.aborted) alert(e.message || 'Export failed');
@@ -1292,7 +1312,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
               hideBoxes: cleanup.hideBoxes,
               camera: defaultCamera(aspect, size.width, effH),
               effects: 'none',
-              visualEffect: 'none',
+              visualEffect: localStorage.getItem('studio-default-vfx') || 'none',
               transition: defaultTransition,
               zoom: 1,
             }),
@@ -1451,7 +1471,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           hideBoxes: scene.hideBoxes || [],
           camera: camB,
           effects: scene.effects,
-          visualEffect: 'none',
+          visualEffect: scene.visualEffect || 'none',
           transition: 'none',
           zoom: 1,
         }),
@@ -2340,6 +2360,53 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 <Wand2 className="w-3.5 h-3.5 text-amber-400" />
                 <span>Auto FX (mood)</span>
               </button>
+              <select
+                value={scenes.length && scenes.every((s) => (s.visualEffect || 'none') === scenes[0].visualEffect || 'none') ? scenes[0].visualEffect || 'none' : ''}
+                onChange={(e) => { if (e.target.value) { applyFieldToAllScenes('visualEffect', e.target.value); localStorage.setItem('studio-default-vfx', e.target.value); } }}
+                className="px-2 py-1.5 rounded-xl text-xs font-semibold bg-neutral-800 border border-neutral-700 text-neutral-200 focus:outline-none focus:border-pink-500 max-w-[150px]"
+                title="Pick a Visual FX — applies to EVERY scene now AND becomes the default for new scenes"
+              >
+                <option value="" disabled>FX → all scenes</option>
+                <option value="none">None (clean art)</option>
+                <optgroup label="Cinematic">
+                  <option value="vignette">Dark Vignette</option>
+                  <option value="letterbox">Letterbox Bars</option>
+                  <option value="focus-blur">Depth of Field</option>
+                  <option value="film-grain">Film Grain</option>
+                </optgroup>
+                <optgroup label="Action / Impact">
+                  <option value="speed-lines">Manga Speed Lines</option>
+                  <option value="flash">Impact Flash</option>
+                  <option value="bloom">Vivid Glow</option>
+                </optgroup>
+                <optgroup label="Color / Tone">
+                  <option value="sepia">Sepia (Flashback)</option>
+                  <option value="noir">Noir (B&W)</option>
+                  <option value="high-contrast">High Contrast</option>
+                  <option value="color-wash-warm">Warm Tint</option>
+                  <option value="color-wash-cool">Cool Tint</option>
+                </optgroup>
+                <optgroup label="Atmosphere">
+                  <option value="rain">Rain</option>
+                  <option value="particles">Floating Particles</option>
+                  <option value="manga-tone">Manga Screentone</option>
+                </optgroup>
+              </select>
+              <select
+                value={scenes.length && scenes.every((s) => (s.effects || 'none') === scenes[0].effects || 'none') ? scenes[0].effects || 'none' : ''}
+                onChange={(e) => { if (e.target.value) applyFieldToAllScenes('effects', e.target.value); }}
+                className="px-2 py-1.5 rounded-xl text-xs font-semibold bg-neutral-800 border border-neutral-700 text-neutral-200 focus:outline-none focus:border-pink-500 max-w-[130px]"
+                title="Pick a Camera FX (motion) and it applies to EVERY scene at once"
+              >
+                <option value="" disabled>Cam FX → all</option>
+                <option value="none">None</option>
+                <option value="shake">Shake</option>
+                <option value="pulse">Pulse</option>
+                <option value="zoom-pulse">Zoom Pulse</option>
+                <option value="heartbeat">Heartbeat</option>
+                <option value="float">Float</option>
+                <option value="breathe">Slow Breathe</option>
+              </select>
               <button
                 type="button"
                 onClick={handleRemoveAudioless}
@@ -2541,8 +2608,9 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 {activeCamera && inspectorTab === 'camera' ? (
                   <CameraEditor
                     src={activeScene.image}
-                    imageWidth={activeScene.imageWidth}
+                    imageWidth={effectiveImageWidth(activeScene)}
                     imageHeight={effectiveImageHeight(activeScene)}
+                    cropX={activeScene.cropX}
                     segments={keptSegments(activeScene.cuts)}
                     hideBoxes={normalizeHideBoxes(activeScene.hideBoxes)}
                     aspect={aspect}
@@ -2559,13 +2627,14 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     imageWidth={activeScene.imageWidth}
                     imageHeight={activeScene.imageHeight}
                     cuts={activeScene.cuts || []}
+                    cropX={activeScene.cropX}
                     hideBoxes={activeScene.hideBoxes || []}
-                    onChange={({ cuts, hideBoxes }) => patchScene(activeScene._id, { cuts, hideBoxes })}
+                    onChange={({ cuts, cropX, hideBoxes }) => patchScene(activeScene._id, { cuts, cropX, hideBoxes })}
                     onRefitDuration={() => {
                       const effH = effectiveImageHeight(activeScene);
                       patchScene(activeScene._id, {
-                        duration: defaultDurationSeconds(aspect, activeScene.imageWidth, effH),
-                        camera: defaultCamera(aspect, activeScene.imageWidth, effH),
+                        duration: defaultDurationSeconds(aspect, effectiveImageWidth(activeScene), effH),
+                        camera: defaultCamera(aspect, effectiveImageWidth(activeScene), effH),
                       });
                     }}
                   />

@@ -3,13 +3,18 @@
 import React, { useState } from 'react';
 import { Eraser, Loader2, Scissors, Square, Timer, Wand2, X } from 'lucide-react';
 import {
+  CropX,
   CutBand,
   HideBox,
   HideMode,
   detectBlankGaps,
+  detectBlankSides,
   keptFraction,
+  keptXFraction,
+  normalizeCropX,
   normalizeCuts,
   normalizeHideBoxes,
+  sampleFillRows,
 } from '@/lib/video/cleanup';
 
 interface Props {
@@ -20,12 +25,14 @@ interface Props {
   /** Original image height (before cuts). */
   imageHeight: number;
   cuts: CutBand[];
+  /** Left/right edge margins cropped off (fractions of ORIGINAL width). */
+  cropX?: CropX;
   hideBoxes: HideBox[];
-  onChange: (next: { cuts: CutBand[]; hideBoxes: HideBox[] }) => void;
+  onChange: (next: { cuts: CutBand[]; cropX: CropX; hideBoxes: HideBox[] }) => void;
   onRefitDuration?: () => void;
 }
 
-type Tool = 'cut' | 'hide';
+type Tool = 'cut' | 'hide' | 'sides';
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 const BAND_STYLE: React.CSSProperties = {
@@ -45,6 +52,7 @@ export default function SceneCleanupEditor({
   imageWidth: iw,
   imageHeight: ih,
   cuts,
+  cropX = { left: 0, right: 0 },
   hideBoxes,
   onChange,
   onRefitDuration,
@@ -66,13 +74,17 @@ export default function SceneCleanupEditor({
    */
   const drag = (
     e: React.PointerEvent,
-    compute: (p: { fx: number; fy: number }, origin: { fx: number; fy: number }) => { cuts: CutBand[]; hideBoxes: HideBox[] }
+    compute: (
+      p: { fx: number; fy: number },
+      origin: { fx: number; fy: number }
+    ) => { cuts: CutBand[]; cropX: CropX; hideBoxes: HideBox[] },
+    after?: (final: { cuts: CutBand[]; cropX: CropX; hideBoxes: HideBox[] }) => void
   ) => {
     e.preventDefault();
     e.stopPropagation();
     if (!imgBoxRef.current) return;
     const origin = toFrac(e.clientX, e.clientY);
-    let latest = { cuts, hideBoxes };
+    let latest = { cuts, cropX, hideBoxes };
     const onMove = (ev: PointerEvent) => {
       latest = compute(toFrac(ev.clientX, ev.clientY), origin);
       onChange(latest);
@@ -80,7 +92,13 @@ export default function SceneCleanupEditor({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      onChange({ cuts: normalizeCuts(latest.cuts), hideBoxes: normalizeHideBoxes(latest.hideBoxes) });
+      const final = {
+        cuts: normalizeCuts(latest.cuts),
+        cropX: normalizeCropX(latest.cropX),
+        hideBoxes: normalizeHideBoxes(latest.hideBoxes),
+      };
+      onChange(final);
+      after?.(final);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -90,11 +108,24 @@ export default function SceneCleanupEditor({
     if (tool === 'cut') {
       drag(e, (p, o) => ({
         cuts: [...cuts, { top: Math.min(o.fy, p.fy), bottom: Math.max(o.fy, p.fy) }],
+        cropX,
+        hideBoxes,
+      }));
+    } else if (tool === 'sides') {
+      // Drag from the left/right edge inward to crop that side.
+      const side: 'left' | 'right' = toFrac(e.clientX, e.clientY).fx < 0.5 ? 'left' : 'right';
+      drag(e, (p) => ({
+        cuts,
+        cropX:
+          side === 'left'
+            ? { ...cropX, left: Math.min(0.95 - cropX.right, p.fx) }
+            : { ...cropX, right: Math.min(0.95 - cropX.left, 1 - p.fx) },
         hideBoxes,
       }));
     } else {
       drag(e, (p, o) => ({
         cuts,
+        cropX,
         hideBoxes: [
           ...hideBoxes,
           {
@@ -103,21 +134,25 @@ export default function SceneCleanupEditor({
             width: Math.abs(p.fx - o.fx),
             height: Math.abs(p.fy - o.fy),
             mode: hideMode,
+            ...(hideMode === 'fill' ? { shape: 'rect' as const } : {}),
           },
         ],
-      }));
+      }),
+      hideMode === 'fill'
+        ? (final) => setBoxFillColors(final.hideBoxes.length - 1, final.hideBoxes)
+        : undefined);
     }
   };
 
   const dragBandEdge = (e: React.PointerEvent, idx: number, edge: 'top' | 'bottom') =>
-    drag(e, (p) => ({ cuts: cuts.map((c, i) => (i === idx ? { ...c, [edge]: p.fy } : c)), hideBoxes }));
+    drag(e, (p) => ({ cuts: cuts.map((c, i) => (i === idx ? { ...c, [edge]: p.fy } : c)), cropX, hideBoxes }));
 
   const moveBand = (e: React.PointerEvent, idx: number) => {
     const c0 = cuts[idx];
     const h = c0.bottom - c0.top;
     drag(e, (p, o) => {
       const top = Math.min(1 - h, Math.max(0, c0.top + p.fy - o.fy));
-      return { cuts: cuts.map((c, i) => (i === idx ? { top, bottom: top + h } : c)), hideBoxes };
+      return { cuts: cuts.map((c, i) => (i === idx ? { top, bottom: top + h } : c)), cropX, hideBoxes };
     });
   };
 
@@ -125,6 +160,7 @@ export default function SceneCleanupEditor({
     const b0 = hideBoxes[idx];
     drag(e, (p, o) => ({
       cuts,
+      cropX,
       hideBoxes: hideBoxes.map((b, i) =>
         i === idx
           ? {
@@ -141,6 +177,7 @@ export default function SceneCleanupEditor({
     const b0 = hideBoxes[idx];
     drag(e, (p) => ({
       cuts,
+      cropX,
       hideBoxes: hideBoxes.map((b, i) =>
         i === idx ? { ...b, width: Math.max(0.01, p.fx - b0.x), height: Math.max(0.002, p.fy - b0.y) } : b
       ),
@@ -152,7 +189,7 @@ export default function SceneCleanupEditor({
     try {
       const found = await detectBlankGaps(analysisSrc, iw, ih);
       if (found.length === 0) alert('No large blank gaps found on this page.');
-      else onChange({ cuts: normalizeCuts([...cuts, ...found]), hideBoxes });
+      else onChange({ cuts: normalizeCuts([...cuts, ...found]), cropX, hideBoxes });
     } catch (e: any) {
       alert(e.message || 'Auto-cut failed');
     } finally {
@@ -160,7 +197,75 @@ export default function SceneCleanupEditor({
     }
   };
 
+  const handleAutoSides = async () => {
+    setDetecting(true);
+    try {
+      const found = await detectBlankSides(analysisSrc, iw, ih);
+      if (!found.left && !found.right) alert('No blank side margins found on this page.');
+      else onChange({ cuts, cropX: normalizeCropX({ left: Math.max(cropX.left, found.left), right: Math.max(cropX.right, found.right) }), hideBoxes });
+    } catch (e: any) {
+      alert(e.message || 'Auto-crop failed');
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const dragCropEdge = (e: React.PointerEvent, edge: 'left' | 'right') =>
+    drag(e, (p) => ({
+      cuts,
+      cropX:
+        edge === 'left'
+          ? { ...cropX, left: Math.min(0.95 - cropX.right, p.fx) }
+          : { ...cropX, right: Math.min(0.95 - cropX.left, 1 - p.fx) },
+      hideBoxes,
+    }));
+
+  /** Sample colours beside box `idx` and set its fill rows/color (edge-blend). */
+  const setBoxFillColors = async (idx: number, boxes: HideBox[] = hideBoxes) => {
+    const b = boxes[idx];
+    if (!b) return;
+    try {
+      const { rows, color } = await sampleFillRows(analysisSrc, iw, ih, b);
+      onChange({
+        cuts,
+        cropX,
+        hideBoxes: boxes.map((x, j) => (j === idx ? { ...x, rows, color, shape: x.shape || 'rect' } : x)),
+      });
+    } catch {
+      // sampling failed — box keeps its flat colour
+    }
+  };
+
+  /** Detect blank side margins and COVER them with edge-blended fill boxes
+      (keeps the image wide — colours extend from the panel edge). */
+  const handleCoverSideStripes = async () => {
+    setDetecting(true);
+    try {
+      const sides = await detectBlankSides(analysisSrc, iw, ih);
+      if (!sides.left && !sides.right) {
+        alert('No blank side stripes found — draw a Hide Box over the stripe and set its mode to Edge fill.');
+        return;
+      }
+      const next: HideBox[] = [...hideBoxes];
+      if (sides.left) next.push({ x: 0, y: 0, width: sides.left, height: 1, mode: 'fill', shape: 'rect' });
+      if (sides.right) next.push({ x: 1 - sides.right, y: 0, width: sides.right, height: 1, mode: 'fill', shape: 'rect' });
+      const added = next.length - hideBoxes.length;
+      const boxes = await Promise.all(
+        next.map(async (b, i) =>
+          i >= hideBoxes.length ? { ...b, ...(await sampleFillRows(analysisSrc, iw, ih, b)) } : b
+        )
+      );
+      onChange({ cuts, cropX, hideBoxes: boxes });
+      if (!added) alert('No side stripes found.');
+    } catch (e: any) {
+      alert(e.message || 'Side-stripe detection failed');
+    } finally {
+      setDetecting(false);
+    }
+  };
+
   const removedPct = Math.round((1 - keptFraction(cuts)) * 1000) / 10;
+  const croppedPct = Math.round((1 - keptXFraction(cropX)) * 1000) / 10;
 
   return (
     <div className="space-y-3">
@@ -186,6 +291,16 @@ export default function SceneCleanupEditor({
             <Square className="w-3 h-3" />
             <span>Hide Box</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setTool('sides')}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center space-x-1 ${
+              tool === 'sides' ? 'bg-emerald-600 text-white' : 'text-neutral-400 hover:text-white'
+            }`}
+          >
+            <Scissors className="w-3 h-3 rotate-90" />
+            <span>Crop Sides</span>
+          </button>
         </div>
         {tool === 'hide' && (
           <select
@@ -196,6 +311,7 @@ export default function SceneCleanupEditor({
             <option value="blur">Blur</option>
             <option value="black">Black fill</option>
             <option value="white">White fill</option>
+            <option value="fill">Edge fill (blend into art)</option>
           </select>
         )}
       </div>
@@ -205,7 +321,7 @@ export default function SceneCleanupEditor({
           <div
             ref={imgBoxRef}
             onPointerDown={startDraw}
-            className={`relative select-none ${tool === 'cut' ? 'cursor-row-resize' : 'cursor-crosshair'}`}
+            className={`relative select-none ${tool === 'cut' ? 'cursor-row-resize' : tool === 'sides' ? 'cursor-col-resize' : 'cursor-crosshair'}`}
           >
             <img
               src={src}
@@ -214,6 +330,44 @@ export default function SceneCleanupEditor({
               draggable={false}
               className="block w-full h-auto pointer-events-none select-none"
             />
+
+            {/* Left/right crop — dimmed removed regions + draggable inner edges */}
+            {(cropX.left > 0 || tool === 'sides') && (
+              <div
+                className="absolute top-0 left-0 h-full"
+                style={{ width: `${cropX.left * 100}%`, ...BAND_STYLE }}
+              >
+                {cropX.left > 0 && (
+                  <>
+                    <span className="absolute top-0.5 left-1 bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded select-none">
+                      CROPPED
+                    </span>
+                    <div
+                      onPointerDown={(e) => dragCropEdge(e, 'left')}
+                      className="absolute top-0 -right-2 w-4 h-full cursor-ew-resize border-r-2 border-emerald-400"
+                    />
+                  </>
+                )}
+              </div>
+            )}
+            {(cropX.right > 0 || tool === 'sides') && (
+              <div
+                className="absolute top-0 right-0 h-full"
+                style={{ width: `${cropX.right * 100}%`, ...BAND_STYLE }}
+              >
+                {cropX.right > 0 && (
+                  <>
+                    <span className="absolute top-0.5 right-1 bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded select-none">
+                      CROPPED
+                    </span>
+                    <div
+                      onPointerDown={(e) => dragCropEdge(e, 'right')}
+                      className="absolute top-0 -left-2 w-4 h-full cursor-ew-resize border-l-2 border-emerald-400"
+                    />
+                  </>
+                )}
+              </div>
+            )}
 
             {cuts.map((c, i) => (
               <div
@@ -237,7 +391,7 @@ export default function SceneCleanupEditor({
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => onChange({ cuts: cuts.filter((_, j) => j !== i), hideBoxes })}
+                    onClick={() => onChange({ cuts: cuts.filter((_, j) => j !== i), cropX, hideBoxes })}
                     className="bg-neutral-950/90 hover:bg-red-600 text-white rounded p-0.5"
                     title="Restore this part"
                   >
@@ -264,22 +418,23 @@ export default function SceneCleanupEditor({
                   <select
                     value={b.mode}
                     onPointerDown={(e) => e.stopPropagation()}
-                    onChange={(e) =>
-                      onChange({
-                        cuts,
-                        hideBoxes: hideBoxes.map((x, j) => (j === i ? { ...x, mode: e.target.value as HideMode } : x)),
-                      })
-                    }
+                    onChange={(e) => {
+                      const mode = e.target.value as HideMode;
+                      const boxes = hideBoxes.map((x, j) => (j === i ? { ...x, mode } : x));
+                      onChange({ cuts, cropX, hideBoxes: boxes });
+                      if (mode === 'fill' && !b.rows?.length) setBoxFillColors(i, boxes);
+                    }}
                     className="bg-amber-600 text-white text-[9px] font-bold rounded px-1 py-0 focus:outline-none"
                   >
                     <option value="blur">BLUR</option>
                     <option value="black">BLACK</option>
                     <option value="white">WHITE</option>
+                    <option value="fill">EDGE FILL</option>
                   </select>
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => onChange({ cuts, hideBoxes: hideBoxes.filter((_, j) => j !== i) })}
+                    onClick={() => onChange({ cuts, cropX, hideBoxes: hideBoxes.filter((_, j) => j !== i) })}
                     className="bg-neutral-950/90 hover:bg-red-600 text-white rounded p-0.5"
                     title="Remove hide box"
                   >
@@ -298,8 +453,22 @@ export default function SceneCleanupEditor({
 
       <div className="flex items-center justify-between text-[11px] text-neutral-400">
         <span>
-          Removed <strong className="text-red-300">{removedPct}%</strong> of page • {cuts.length} cut(s) •{' '}
-          {hideBoxes.length} hidden box(es)
+          Removed <strong className="text-red-300">{removedPct}%</strong> of page height
+          {croppedPct > 0 && (
+            <>
+              {' '}• <strong className="text-emerald-300">{croppedPct}%</strong> of width
+            </>
+          )}{' '}
+          • {cuts.length} cut(s) • {hideBoxes.length} hidden box(es)
+          {(cropX.left > 0 || cropX.right > 0) && (
+            <button
+              type="button"
+              onClick={() => onChange({ cuts, cropX: { left: 0, right: 0 }, hideBoxes })}
+              className="ml-2 underline hover:text-red-300"
+            >
+              reset sides
+            </button>
+          )}
         </span>
       </div>
 
@@ -315,7 +484,26 @@ export default function SceneCleanupEditor({
         </button>
         <button
           type="button"
-          onClick={() => onChange({ cuts: [], hideBoxes })}
+          onClick={handleAutoSides}
+          disabled={detecting}
+          className="col-span-2 px-2 py-1.5 bg-emerald-700 hover:bg-emerald-600 rounded-lg text-[11px] font-semibold text-white flex items-center justify-center space-x-1 disabled:opacity-50"
+        >
+          {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+          <span>Auto-crop Blank Sides</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleCoverSideStripes}
+          disabled={detecting}
+          className="col-span-2 px-2 py-1.5 bg-teal-700 hover:bg-teal-600 rounded-lg text-[11px] font-semibold text-white flex items-center justify-center space-x-1 disabled:opacity-50"
+          title="Finds white/blank side stripes and paints over them with the scene's own edge colours"
+        >
+          {detecting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+          <span>Cover Side Stripes (edge colour)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onChange({ cuts: [], cropX, hideBoxes })}
           disabled={cuts.length === 0}
           className="px-2 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[11px] text-neutral-200 flex items-center justify-center space-x-1 disabled:opacity-40"
         >
@@ -324,7 +512,7 @@ export default function SceneCleanupEditor({
         </button>
         <button
           type="button"
-          onClick={() => onChange({ cuts, hideBoxes: [] })}
+          onClick={() => onChange({ cuts, cropX, hideBoxes: [] })}
           disabled={hideBoxes.length === 0}
           className="px-2 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-[11px] text-neutral-200 flex items-center justify-center space-x-1 disabled:opacity-40"
         >
@@ -346,7 +534,9 @@ export default function SceneCleanupEditor({
       <p className="text-[10px] text-neutral-500 leading-relaxed">
         <strong className="text-red-300">Cut Band</strong>: drag up/down on the page to remove a full-width strip (ads,
         credits, notes, empty space) — the rest closes up. <strong className="text-amber-300">Hide Box</strong>: drag a
-        rectangle to blur or cover a watermark/logo. Drag items to move, edges/corner to resize, ✕ to restore.
+        rectangle to blur or cover a watermark/logo. <strong className="text-emerald-300">Crop Sides</strong>: drag
+        inward from the left/right edge to remove side parts (blank margins, neighbouring panels). Drag items to move,
+        edges/corner to resize, ✕ to restore.
       </p>
     </div>
   );

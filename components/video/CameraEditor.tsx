@@ -34,7 +34,7 @@ import {
   presetCamera,
   visibleHalf,
 } from '@/lib/video/camera';
-import type { HideBox, Segment } from '@/lib/video/cleanup';
+import type { CropX, HideBox, Segment } from '@/lib/video/cleanup';
 import CleanedImage from './CleanedImage';
 
 type Key = 'start' | 'end';
@@ -44,6 +44,8 @@ interface Props {
   imageWidth: number;
   /** Cleaned image height (after cut bands are removed). */
   imageHeight: number;
+  /** Left/right crop (fractions of ORIGINAL width). */
+  cropX?: CropX;
   segments: Segment[];
   hideBoxes: HideBox[];
   aspect: Aspect;
@@ -87,6 +89,7 @@ export default function CameraEditor({
   src,
   imageWidth: iw,
   imageHeight: ih,
+  cropX,
   segments,
   hideBoxes,
   aspect,
@@ -244,6 +247,7 @@ export default function CameraEditor({
             <div className="absolute inset-0 pointer-events-none">
               <CleanedImage
                 segments={segments}
+                cropX={cropX}
                 hideBoxes={hideBoxes}
                 blurPx={4}
                 renderImg={(style) => (

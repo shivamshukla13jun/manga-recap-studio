@@ -6,7 +6,7 @@ import {
   cameraFromLegacyEffect,
   clampKeyframe,
 } from './camera';
-import { HideBox, Segment, keptFraction, keptSegments, normalizeHideBoxes } from './cleanup';
+import { CropX, HideBox, Segment, keptFraction, keptSegments, keptXFraction, normalizeCropX, normalizeHideBoxes } from './cleanup';
 
 export type SceneTransition =
   | 'none'
@@ -62,6 +62,8 @@ export interface VideoScene {
   imageWidth: number;
   /** Height after removed parts are cut out — the camera works in this space. */
   imageHeight: number;
+  /** Left/right crop (fractions of ORIGINAL width). */
+  cropX: CropX;
   segments: Segment[];
   hideBoxes: HideBox[];
   durationInFrames: number;
@@ -112,10 +114,12 @@ const VISUAL_FX: VisualFx[] = [
 
 /** Image height once the scene's cut bands are removed. */
 export const effectiveImageHeight = (scene: any) => (scene.imageHeight || 1) * keptFraction(scene.cuts);
+/** Image width once left/right margins are cropped off. */
+export const effectiveImageWidth = (scene: any) => (scene.imageWidth || 1) * keptXFraction(scene.cropX);
 
 /** Camera to use for a scene: its saved camera (kept inside the page) or one derived from legacy effects. */
 export function sceneCamera(scene: any, aspect: Aspect): Camera {
-  const iw = scene.imageWidth || 1;
+  const iw = effectiveImageWidth(scene);
   const ih = effectiveImageHeight(scene);
   const cam: Camera | undefined = scene.camera?.start && scene.camera?.end ? scene.camera : undefined;
   if (!cam) return cameraFromLegacyEffect(scene.effects, aspect, iw, ih);
@@ -133,8 +137,9 @@ export function buildVideoProps(scenes: any[], aspect: Aspect, showSubtitles: bo
     .map<VideoScene>((s) => ({
       id: String(s._id),
       src: toVideoSrc(s.image),
-      imageWidth: s.imageWidth,
+      imageWidth: effectiveImageWidth(s),
       imageHeight: effectiveImageHeight(s),
+      cropX: normalizeCropX(s.cropX),
       segments: keptSegments(s.cuts),
       hideBoxes: normalizeHideBoxes(s.hideBoxes),
       durationInFrames: Math.max(TRANSITION_FRAMES + 1, Math.round((s.duration || 5) * FPS)),

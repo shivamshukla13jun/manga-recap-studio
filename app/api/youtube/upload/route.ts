@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/mongodb';
 import { YouTubeAccount } from '@/models/YouTubeAccount';
 import { YouTubeUpload } from '@/models/YouTubeUpload';
-import { getValidAccessToken, uploadVideoToYouTube } from '@/lib/youtube';
+import { getValidAccessToken, uploadVideoToYouTube, setYouTubeThumbnail } from '@/lib/youtube';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -29,6 +29,9 @@ export async function POST(req: NextRequest) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const mimeType = file.type || 'video/webm';
+    const thumbFile = formData.get('thumbnail') as File | null;
+    const thumbBuf = thumbFile ? Buffer.from(await thumbFile.arrayBuffer()) : null;
+    const thumbMime = thumbFile?.type || 'image/png';
 
     const uploadDoc = await YouTubeUpload.create({
       chapterId: meta.chapterId,
@@ -73,6 +76,10 @@ export async function POST(req: NextRequest) {
           madeForKids: meta.madeForKids,
         });
         const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        if (thumbBuf) {
+          try { await setYouTubeThumbnail(accessToken, videoId, thumbBuf, thumbMime); }
+          catch (e: any) { console.warn(`[youtube] thumbnail set failed for ${videoId}: ${e.message}`); }
+        }
         if (target) {
           target.status = 'done';
           target.videoId = videoId;

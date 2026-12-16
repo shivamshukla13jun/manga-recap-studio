@@ -273,6 +273,31 @@ export async function uploadVideoToYouTube(
   return { videoId: result.id };
 }
 
+/** Set a custom thumbnail on an uploaded video (thumbnails.set). */
+export async function setYouTubeThumbnail(
+  accessToken: string,
+  videoId: string,
+  image: Buffer,
+  mimeType = 'image/png'
+): Promise<void> {
+  const res = await fetch(
+    `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${videoId}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': mimeType,
+        'Content-Length': String(image.length),
+      },
+      body: new Uint8Array(image),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Thumbnail set failed (${res.status})`);
+  }
+}
+
 /** Revoke the stored refresh token on Google side (best effort). */
 export async function revokeToken(token: string): Promise<void> {
   try {

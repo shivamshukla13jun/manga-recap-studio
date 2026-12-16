@@ -32,6 +32,7 @@ import {
   ChevronUp,
   Globe,
   AlertTriangle,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { renderVideoToBlob } from '@/lib/video/exportVideo';
 import { Aspect } from '@/lib/video/camera';
@@ -184,6 +185,79 @@ export default function MultiPlatformPublishPanel({ chapterId, chapterTitle, sce
   const [madeForKids, setMadeForKids] = useState(false);
   const [showTips, setShowTips] = useState(false);
   const [showTitleVariants, setShowTitleVariants] = useState(false);
+
+  // Series-level SEO pack — generated ONCE, reused for every chapter upload
+  const [seriesId, setSeriesId] = useState('');
+  const [chapterNum, setChapterNum] = useState(0);
+  const [seriesSeo, setSeriesSeo] = useState<any>(null);
+  const [seriesSeoLoading, setSeriesSeoLoading] = useState(false);
+
+  /** Fill the fields from the series pack — {n}/{title} placeholders resolved. */
+  const applySeriesSeo = (seo: any, num: number) => {
+    if (!seo) return;
+    setSeriesSeo(seo);
+    const t = (seo.titleTemplate || '')
+      .replace(/\{n\}/g, String(num))
+      .replace(/\{title\}/g, chapterTitle || '');
+    setTitle(t.slice(0, 100));
+    setDescription(seo.description || '');
+    setTagsText((seo.tags || []).join(', '));
+    setSeoSource('Series SEO pack (shared for all chapters)');
+  };
+
+  /** Load the series pack on mount — prefills the fields if one exists. */
+  const loadSeriesSeo = async () => {
+    try {
+      const chRes = await fetch(`/api/chapters/${chapterId}`);
+      const chData = await chRes.json();
+      if (!chData.success) return;
+      const sid = chData.data.seriesId;
+      const num = chData.data.chapterNumber || 0;
+      setSeriesId(sid);
+      setChapterNum(num);
+      const res = await fetch(`/api/series/${sid}/youtube-seo`);
+      const data = await res.json();
+      if (data.success && data.data.seo) applySeriesSeo(data.data.seo, num);
+    } catch {}
+  };
+
+  /** Generate (or regenerate) the series pack — once per series. */
+  const handleSeriesSeo = async (regenerate = false) => {
+    if (!seriesId || seriesSeoLoading) return;
+    setSeriesSeoLoading(true);
+    try {
+      const res = await fetch(`/api/series/${seriesId}/youtube-seo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ regenerate }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Series SEO failed');
+      applySeriesSeo(data.data.seo, chapterNum);
+    } catch (e: any) {
+      alert(`Series SEO failed: ${e.message || 'unknown'}`);
+    } finally {
+      setSeriesSeoLoading(false);
+    }
+  };
+
+  /** Persist edits back to the shared pack (all chapters inherit them). */
+  const saveSeriesSeo = async () => {
+    if (!seriesId || !seriesSeo) return;
+    const tpl = (seriesSeo.titleTemplate || title);
+    await fetch(`/api/series/${seriesId}/youtube-seo`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        titleTemplate: tpl,
+        description,
+        tags: tagsText.split(',').map(t => t.trim()).filter(Boolean),
+      }),
+    }).catch(() => {});
+    setSeoSource('Series SEO pack (saved — applies to all chapters)');
+  };
+
+  useEffect(() => { loadSeriesSeo(); }, [chapterId]);
 
   // Upload
   const [uploading, setUploading] = useState(false);
@@ -357,6 +431,13 @@ export default function MultiPlatformPublishPanel({ chapterId, chapterTitle, sce
         categoryId: seo?.primary.categoryId || '24',
         platformSeo: seo?.platformSeo,
       }));
+      // Series thumbnail (Nano Banana) — set on the YouTube video after upload
+      if (seriesSeo?.thumbnail?.url) {
+        try {
+          const tb = await fetch(seriesSeo.thumbnail.url).then((r) => r.blob());
+          fd.append('thumbnail', new File([tb], 'thumbnail.png', { type: 'image/png' }));
+        } catch {}
+      }
       const res = await fetch('/api/social/upload', { method: 'POST', body: fd });
       const data = await res.json();
       if (data.success) setResults(data.data.results);
@@ -558,6 +639,49 @@ export default function MultiPlatformPublishPanel({ chapterId, chapterTitle, sce
               </button>
             </div>
             {seoSource && <p className="text-[10px] text-purple-300 mb-2">{seoSource} — review & customize before publishing.</p>}
+
+            {/* Series SEO pack — one viral title template + copyright-safe description
+                + tags + Nano-Banana thumbnail shared by every chapter upload */}
+            <div className="mb-3 bg-emerald-950/30 border border-emerald-800/50 rounded-xl p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 min-w-0">
+                  {seriesSeo?.thumbnail?.url ? (
+                    <img src={seriesSeo.thumbnail.url} alt="YouTube thumbnail" className="w-20 aspect-video object-cover rounded border border-emerald-700/50 shrink-0" />
+                  ) : (
+                    <div className="w-20 aspect-video bg-neutral-900 rounded border border-neutral-800 flex items-center justify-center shrink-0">
+                      <ImageIcon className="w-4 h-4 text-neutral-600" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-emerald-300">Series YouTube Pack</p>
+                    <p className="text-[10px] text-neutral-400 truncate">
+                      {seriesSeo
+                        ? `Title: ${seriesSeo.titleTemplate || '—'} • thumb ${seriesSeo.thumbnail ? 'ready' : 'none'}`
+                        : 'Not generated yet — creates viral title + tags + description + thumbnail once'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center space-x-1.5 shrink-0">
+                  {seriesSeo && (
+                    <button
+                      onClick={saveSeriesSeo}
+                      className="px-2 py-1 rounded-lg bg-neutral-800 border border-neutral-700 text-neutral-300 text-[10px] font-semibold hover:border-emerald-600"
+                      title="Save your edits to the shared series pack"
+                    >
+                      Save
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleSeriesSeo(!!seriesSeo)}
+                    disabled={seriesSeoLoading || !seriesId}
+                    className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold disabled:opacity-50"
+                  >
+                    {seriesSeoLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                    <span>{seriesSeo ? 'Regenerate' : 'Generate'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
 
             {/* Virality Score */}
             {seo && <ViralityMeter score={seo.viralityScore.score} tier={seo.viralityScore.tier} />}
