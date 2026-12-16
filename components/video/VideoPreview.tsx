@@ -67,11 +67,13 @@ interface Props {
   player: PreviewPlayer;
   /** Background music — loops under the narration at `volume` (0-1). */
   bgm?: { url: string; volume: number };
+  /** Pre-mixed master narration — when set, plays INSTEAD of per-scene audio. */
+  masterAudioUrl?: string;
   style?: React.CSSProperties;
 }
 
 const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
-  { scenes, aspect, showSubtitles, player, bgm, style },
+  { scenes, aspect, showSubtitles, player, bgm, masterAudioUrl, style },
   ref
 ) {
   const { width: FW, height: FH } = FRAME_SIZE[aspect];
@@ -146,6 +148,25 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
     }
   }, [scenes]);
 
+  /* Master narration — one element synced to the playhead, replaces per-scene audio */
+  const masterRef = useRef<HTMLAudioElement | null>(null);
+  const masterUrlRef = useRef<string>('');
+  useEffect(() => {
+    if (!masterAudioUrl) {
+      masterRef.current?.pause();
+      masterRef.current = null;
+      masterUrlRef.current = '';
+      return;
+    }
+    if (masterUrlRef.current !== masterAudioUrl) {
+      masterRef.current?.pause();
+      const el = new Audio(masterAudioUrl);
+      el.preload = 'auto';
+      masterRef.current = el;
+      masterUrlRef.current = masterAudioUrl;
+    }
+  }, [masterAudioUrl]);
+
   /* Background music — one looping element synced to play/pause/seek */
   const bgmRef = useRef<HTMLAudioElement | null>(null);
   const bgmUrlRef = useRef<string>('');
@@ -171,6 +192,21 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
   const syncAudio = useCallback(
     (frame: number) => {
       const { scenes: sc } = propsRef.current;
+      const master = masterRef.current;
+      if (master) {
+        const sec = frame / FPS;
+        const len = Number.isFinite(master.duration) ? master.duration : Infinity;
+        const t = Math.min(sec, Math.max(0, len - 0.05));
+        if (!player.playing || sec >= len - 0.03) {
+          if (!master.paused) master.pause();
+          if (Math.abs(master.currentTime - t) > 0.3) master.currentTime = t;
+        } else if (master.paused && master.readyState >= 2) {
+          master.currentTime = t;
+          master.play().catch(() => {});
+        } else if (!master.paused && Math.abs(master.currentTime - t) > 0.7) {
+          master.currentTime = t;
+        }
+      }
       const bg = bgmRef.current;
       if (bg) {
         const sec = frame / FPS;
@@ -190,6 +226,7 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
       const idx = sceneIndexAtFrame(sc, st, frame);
       sc.forEach((s, i) => {
         const el = audioRef.current.get(s.id);
+        if (masterRef.current) { if (el && !el.paused) el.pause(); return; } // master replaces per-scene voice
         if (!el) return;
         const localSec = (frame - st[i]) / FPS;
         const active = i === idx && player.playing && localSec >= 0 && localSec <= s.durationInFrames / FPS;
@@ -271,6 +308,7 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
       cancelAnimationFrame(rafRef.current);
       audioRef.current.forEach((el) => el.pause());
       bgmRef.current?.pause();
+      masterRef.current?.pause();
       blobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       blobUrlsRef.current = [];
     },

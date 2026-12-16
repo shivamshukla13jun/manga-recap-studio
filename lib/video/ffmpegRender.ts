@@ -16,6 +16,7 @@ import { keptSegments, keptFraction } from '@/lib/video/cleanup';
 import { FPS, FRAME_SIZE, type Aspect, clampKeyframe, visibleHalf } from '@/lib/video/camera';
 import { sceneCamera, effectiveImageHeight } from '@/lib/video/project';
 import { cleanAudioBuffer } from '@/lib/audioClean';
+import { globalStarts, TRANS_DUR, CHUNK } from '@/lib/video/audioTimeline';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -141,13 +142,17 @@ export interface RenderOptions {
   onProgress?: (pct: number) => void;
   /** Optional background music — looped under narration at `volume`, faded out at the end. */
   bgm?: { objectKey: string; volume: number };
+  /** Pre-built master narration track (one enhanced WAV for the whole chapter).
+      When set, scenes render video-only and this is muxed on at the end —
+      skips per-scene audio download/clean/mix entirely. */
+  masterAudio?: { objectKey: string };
 }
 
 export async function renderWithFFmpeg(
   scenes: any[],
   opts: RenderOptions
 ): Promise<{ objectKey: string; url: string; fileSize: number }> {
-  const { aspect, chapterId, onProgress, bgm } = opts;
+  const { aspect, chapterId, onProgress, bgm, masterAudio } = opts;
   const { width: OW, height: OH } = FRAME_SIZE[aspect];
   const workDir = join(tmpdir(), `render-${randomUUID()}`);
   await mkdir(workDir, { recursive: true });
@@ -184,11 +189,11 @@ export async function renderWithFFmpeg(
       const imgPath = join(workDir, `scene_${i}.jpg`);
       await writeFile(imgPath, cleaned);
 
-      // Audio — cleaned up-front (RNNoise denoise + VAD gate + loudnorm) so
-      // the segment graph only needs to delay and mix; raw clip as fallback.
+      // Audio — cleaned up-front (RNNoise denoise + VAD gate + loudnorm) and
+      // mixed in the final mux pass; skipped entirely when a master track exists.
       let audioPath: string | null = null;
       const audioKey = s.audio?.objectKey;
-      if (audioKey) {
+      if (audioKey && !masterAudio) {
         try {
           const aBuf = await getFileBuffer(audioKey);
           audioPath = join(workDir, `audio_${i}.wav`);
@@ -228,8 +233,6 @@ export async function renderWithFFmpeg(
     // video renders in SEGMENTS of ~12 scenes (each segment's args stay a few
     // KB), then concat demuxer joins them with -c copy (fast, no re-encode).
     const rel = (p: string) => p.startsWith(workDir) ? p.slice(workDir.length + 1) : p;
-    const TRANS_DUR = 0.5; // transition duration in seconds
-    const CHUNK = 12;
 
     // Split into chunks, preferring boundaries where the next scene's
     // transition is already 'none' (a transition at a chunk boundary is lost,
@@ -294,16 +297,6 @@ export async function renderWithFFmpeg(
         // frame, so -loop would multiply the output ~25× (fps of the loop).
         args.push('-i', rel(sf.imgPath));
       }
-      // Audio inputs (chunk-local indices)
-      const audioIdx: Record<number, number> = {};
-      let inputIdx = chunk.length;
-      for (let j = 0; j < chunk.length; j++) {
-        if (chunk[j].audioPath) {
-          args.push('-i', rel(chunk[j].audioPath!));
-          audioIdx[j] = inputIdx++;
-        }
-      }
-
       const filters: string[] = [];
       // Zoompan per scene
       for (let j = 0; j < chunk.length; j++) {
@@ -336,41 +329,11 @@ export async function renderWithFFmpeg(
           prevLabel = outLabel;
         }
       }
-      // Segment duration = scene durations minus intra-chunk xfade overlaps
-      let segDurSec = chunk[0].durSec;
-      for (let j = 1; j < chunk.length; j++) {
-        segDurSec += chunk[j].durSec - (chunk[j].transition !== 'none' ? TRANS_DUR : 0);
-      }
-
-      // Audio arrives pre-cleaned (RNNoise + loudnorm at download time) —
-      // the graph only delays each clip to its scene start and mixes.
-      const audioScenes = Object.keys(audioIdx).map(Number);
-      if (audioScenes.length === 0) {
-        filters.push(`anullsrc=r=44100:cl=stereo,atrim=0:${segDurSec.toFixed(3)}[aout]`);
-      } else {
-        const starts: number[] = [0];
-        for (let j = 1; j < chunk.length; j++) {
-          const prev = starts[j - 1] + chunk[j - 1].durSec;
-          starts.push(chunk[j].transition !== 'none' ? prev - TRANS_DUR : prev);
-        }
-        if (audioScenes.length === 1) {
-          const j = audioScenes[0];
-          const delayMs = Math.round(starts[j] * 1000);
-          filters.push(`[${audioIdx[j]}:a]aresample=48000,adelay=${delayMs}|${delayMs},apad,atrim=0:${segDurSec.toFixed(3)}[aout]`);
-        } else {
-          for (const j of audioScenes) {
-            const delayMs = Math.round(starts[j] * 1000);
-            filters.push(`[${audioIdx[j]}:a]aresample=48000,adelay=${delayMs}|${delayMs},apad[a${j}]`);
-          }
-          const aLabels = audioScenes.map((j) => `[a${j}]`).join('');
-          filters.push(`${aLabels}amix=inputs=${audioScenes.length}:duration=first:normalize=0,atrim=0:${segDurSec.toFixed(3)}[aout]`);
-        }
-      }
-
+      // Video-only segment — audio (master track or per-scene clips) is muxed
+      // in a fast final pass so the encode carries no audio filters.
       args.push('-filter_complex', filters.join(';\n'));
-      args.push('-map', '[vout]', '-map', '[aout]');
+      args.push('-map', '[vout]', '-an');
       args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(FPS));
-      args.push('-c:a', 'aac', '-b:a', '192k');
       const segName = `seg_${String(c).padStart(3, '0')}.mp4`;
       args.push(segName);
 
@@ -393,23 +356,72 @@ export async function renderWithFFmpeg(
       '-c', 'copy', '-movflags', '+faststart', 'output.mp4',
     ]);
 
-    // --- 3b. Background music — looped under narration, faded out at the end ---
-    if (bgm?.objectKey) {
-      const bgmPath = join(workDir, `bgm.${bgm.objectKey.split('.').pop() || 'mp3'}`);
-      await writeFile(bgmPath, await getFileBuffer(bgm.objectKey));
-      // Loop music for video length, scale volume, fade out over last 3s, mix under narration.
+    // --- 4. Audio mux — voice (master track OR per-scene clips) + bgm under it ---
+    // Video is stream-copied; only audio is encoded — this pass is seconds, not minutes.
+    {
       const totalSec = await ffprobeDuration(outputPath);
-      const fade = Math.max(0, totalSec - 3);
-      await runFfmpeg([
-        '-y', '-i', 'output.mp4', '-stream_loop', '-1', '-i', rel(bgmPath),
-        '-filter_complex',
-        `[1:a]volume=${bgm.volume},atrim=duration=${totalSec},afade=t=in:d=1,afade=t=out:st=${fade}:d=3[bg];` +
-        `[0:a][bg]amix=inputs=2:duration=first:normalize=0[aout]`,
-        '-map', '0:v', '-map', '[aout]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
-        '-movflags', '+faststart', 'output_bgm.mp4',
-      ]);
+      const mixArgs: string[] = ['-y', '-i', 'output.mp4'];
+      const mixFilters: string[] = [];
+      let inIdx = 1;
+
+      // Voice source — one master track, or per-scene clips delayed to their offsets
+      const voiceLabel = '[voice]';
+      if (masterAudio?.objectKey) {
+        const mPath = join(workDir, 'master.wav');
+        await writeFile(mPath, await getFileBuffer(masterAudio.objectKey));
+        mixArgs.push('-i', rel(mPath));
+        mixFilters.push(`[${inIdx++}:a]aresample=48000,atrim=0:${totalSec.toFixed(3)}[voice]`);
+      } else {
+        const { starts } = globalStarts(
+          sceneFiles.map((sf) => sf.durSec),
+          sceneFiles.map((sf) => sf.transition)
+        );
+        const clipIdx: number[] = [];
+        for (let i = 0; i < sceneFiles.length; i++) {
+          if (sceneFiles[i].audioPath) {
+            mixArgs.push('-i', rel(sceneFiles[i].audioPath!));
+            clipIdx.push(i);
+          }
+        }
+        if (clipIdx.length === 0) {
+          mixFilters.push(`anullsrc=r=44100:cl=stereo,atrim=0:${totalSec.toFixed(3)}[voice]`);
+        } else {
+          clipIdx.forEach((sceneIdx, k) => {
+            const delayMs = Math.round(starts[sceneIdx] * 1000);
+            mixFilters.push(`[${inIdx + k}:a]aresample=48000,adelay=${delayMs}|${delayMs},apad[a${k}]`);
+          });
+          inIdx += clipIdx.length;
+          mixFilters.push(
+            clipIdx.length === 1
+              ? `[a0]atrim=0:${totalSec.toFixed(3)}[voice]`
+              : `${clipIdx.map((_, k) => `[a${k}]`).join('')}amix=inputs=${clipIdx.length}:duration=first:normalize=0,atrim=0:${totalSec.toFixed(3)}[voice]`
+          );
+        }
+      }
+
+      // Background music — looped under narration, faded at both ends
+      if (bgm?.objectKey) {
+        const bgmPath = join(workDir, `bgm.${bgm.objectKey.split('.').pop() || 'mp3'}`);
+        await writeFile(bgmPath, await getFileBuffer(bgm.objectKey));
+        mixArgs.push('-stream_loop', '-1', '-i', rel(bgmPath));
+        const fade = Math.max(0, totalSec - 3);
+        mixFilters.push(
+          `[${inIdx++}:a]volume=${bgm.volume},atrim=duration=${totalSec},afade=t=in:d=1,afade=t=out:st=${fade}:d=3[bg]`,
+          `${voiceLabel}[bg]amix=inputs=2:duration=first:normalize=0[aout]`
+        );
+      } else {
+        mixFilters.push(`${voiceLabel}anull[aout]`);
+      }
+
+      mixArgs.push(
+        '-filter_complex', mixFilters.join(';\n'),
+        '-map', '0:v', '-map', '[aout]',
+        '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+        '-movflags', '+faststart', 'output_final.mp4'
+      );
+      await runFfmpeg(mixArgs);
       await rm(outputPath);
-      await rename(join(workDir, 'output_bgm.mp4'), outputPath);
+      await rename(join(workDir, 'output_final.mp4'), outputPath);
     }
 
     onProgress?.(96);

@@ -44,17 +44,42 @@ async function mixAudio(
   scenes: VideoScene[],
   starts: number[],
   totalSec: number,
-  bgm?: { url: string; volume: number }
+  bgm?: { url: string; volume: number },
+  masterAudioUrl?: string
 ): Promise<AudioBuffer | null> {
   const withAudio = scenes
     .map((s, i) => ({ url: s.audioUrl, offsetSec: starts[i] / FPS, durSec: s.durationInFrames / FPS }))
     .filter((x): x is { url: string; offsetSec: number; durSec: number } => Boolean(x.url));
-  if (!withAudio.length && !bgm?.url) return null;
+  if (!withAudio.length && !masterAudioUrl && !bgm?.url) return null;
 
   const sr = 44100;
   const off = new OfflineAudioContext(2, Math.max(1, Math.ceil(totalSec * sr)), sr);
-  await Promise.all(
-    withAudio.map(async ({ url, offsetSec }) => {
+
+  if (masterAudioUrl) {
+    // Master track — already enhanced + timed to the video, plays from t=0.
+    try {
+      const buf = await fetch(masterAudioUrl, { cache: 'reload' }).then((r) => r.arrayBuffer());
+      const track = await off.decodeAudioData(buf);
+      const src = off.createBufferSource();
+      src.buffer = track;
+      src.connect(off.destination);
+      src.start(0, 0, totalSec);
+    } catch {
+      // master missing/unreadable — fall through to per-scene clips below
+      for (const { url, offsetSec } of withAudio) {
+        try {
+          const buf = await fetch(url, { cache: 'reload' }).then((r) => r.arrayBuffer());
+          const audio = await cleanAudioWeb(buf, off);
+          const src = off.createBufferSource();
+          src.buffer = audio;
+          src.connect(off.destination);
+          src.start(offsetSec);
+        } catch {}
+      }
+    }
+  } else {
+    await Promise.all(
+      withAudio.map(async ({ url, offsetSec }) => {
       try {
         const buf = await fetch(url, { cache: 'reload' }).then((r) => r.arrayBuffer());
         const audio = await cleanAudioWeb(buf, off);
@@ -66,7 +91,8 @@ async function mixAudio(
         // skip undecodable audio — the track still renders
       }
     })
-  );
+    );
+  }
 
   // Background music — looped for the video's length, faded in/out, under narration.
   if (bgm?.url) {
@@ -147,7 +173,7 @@ export async function renderVideoToBlob(
   const totalSec = durationInFrames / FPS;
 
   const images = await preloadSceneImages(props.scenes);
-  const audioBuffer = await mixAudio(props.scenes, computeTimeline(props.scenes).starts, totalSec, props.bgm);
+  const audioBuffer = await mixAudio(props.scenes, computeTimeline(props.scenes).starts, totalSec, props.bgm, props.masterAudioUrl);
 
   const canvas = makeCanvas(FW, FH);
   const ctx = canvas.getContext('2d')!;

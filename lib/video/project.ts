@@ -81,6 +81,9 @@ export interface WebtoonVideoProps {
   showSubtitles: boolean;
   /** Background music — looped under narration, faded out at the end. */
   bgm?: { url: string; volume: number };
+  /** Pre-mixed master narration (already enhanced + timed to the video) —
+      when set, it's used INSTEAD of per-scene clips in the export. */
+  masterAudioUrl?: string;
 }
 
 /** Remote images go through the same-origin proxy so they can be drawn to a canvas on export. */

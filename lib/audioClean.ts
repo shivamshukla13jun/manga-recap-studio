@@ -12,11 +12,13 @@
  * The browser exporter does the same steps with Web Audio (exportVideo.ts).
  */
 import { spawn } from 'child_process';
-import { writeFile, readFile, unlink } from 'fs/promises';
+import { writeFile, readFile, unlink, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { denoisePcm } from '@/lib/rnnoise';
+import { getFileBuffer } from '@/lib/minio';
+import { globalStarts } from '@/lib/video/audioTimeline';
 
 /**
  * Preview cache — /audio-preview stores its result here keyed by sceneId so
@@ -78,6 +80,64 @@ export async function cleanAudioBuffer(
     return { audio, duration };
   } finally {
     for (const p of [tmpIn, tmpRaw, tmpClean, tmpOut]) unlink(p).catch(() => {});
+  }
+}
+
+/**
+ * Build ONE master audio for the whole chapter — every scene's voice clip is
+ * cleaned (RNNoise + enhance + dead-air cut) then mixed at its exact video
+ * offset (the same timeline ffmpegRender uses, incl. transition overlaps).
+ * Output = single WAV the render can mux straight onto a silent video — no
+ * per-scene audio filters during the (slow) video encode.
+ *
+ * @param scenes scene docs sorted by order (must contain audio.objectKey,
+ *               duration, transition) — pass the SAME set the render filters to
+ */
+export async function buildMasterAudio(
+  scenes: any[],
+  onProgress?: (done: number, total: number) => void
+): Promise<{ audio: Buffer; duration: number }> {
+  const withAudio = scenes.filter((s) => s.audio?.objectKey);
+  const workDir = join(tmpdir(), `master-${randomUUID()}`);
+  await mkdir(workDir, { recursive: true });
+  try {
+    // Clean every clip once — consistent loudness/tone across the whole chapter
+    const clips: { path: string; idx: number }[] = [];
+    for (let i = 0; i < withAudio.length; i++) {
+      const s = withAudio[i];
+      const ext = s.audio.objectKey.split('.').pop() || 'wav';
+      const inPath = join(workDir, `in-${i}.${ext}`);
+      const outPath = join(workDir, `clip-${i}.wav`);
+      await writeFile(inPath, await getFileBuffer(s.audio.objectKey));
+      const { audio } = await cleanAudioBuffer(await readFile(inPath), ext);
+      await writeFile(outPath, audio);
+      clips.push({ path: outPath, idx: i });
+      onProgress?.(i + 1, withAudio.length);
+    }
+
+    // Same offsets as the video: scene duration + intra-chunk transition overlap
+    const durSecs = withAudio.map((s) => Math.max(0.5, s.duration || 5));
+    const transitions = withAudio.map((s) => s.transition || 'none');
+    const { starts, totalSec } = globalStarts(durSecs, transitions);
+
+    const args: string[] = ['-y'];
+    for (const c of clips) args.push('-i', c.path);
+    const filters = clips.map((c, k) => {
+      const delayMs = Math.round(starts[c.idx] * 1000);
+      return `[${k}:a]aresample=48000,adelay=${delayMs}|${delayMs},apad[a${k}]`;
+    });
+    filters.push(
+      clips.length === 1
+        ? `[a0]atrim=0:${totalSec.toFixed(3)}[aout]`
+        : `${clips.map((_, k) => `[a${k}]`).join('')}amix=inputs=${clips.length}:duration=first:normalize=0,atrim=0:${totalSec.toFixed(3)}[aout]`
+    );
+    const tmpOut = join(workDir, 'master.wav');
+    args.push('-filter_complex', filters.join(';\n'), '-map', '[aout]', '-acodec', 'pcm_s16le', '-ar', '48000', '-ac', '2', tmpOut);
+    await run(args);
+
+    return { audio: await readFile(tmpOut), duration: totalSec };
+  } finally {
+    rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 

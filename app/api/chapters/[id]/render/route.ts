@@ -54,6 +54,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       bgm: bgmDoc?.value?.objectKey
         ? { objectKey: bgmDoc.value.objectKey, volume: bgmDoc.value.volume ?? 0.15 }
         : undefined,
+      masterAudio: chapter.masterAudio?.objectKey
+        ? { objectKey: chapter.masterAudio.objectKey }
+        : undefined,
       onProgress: (pct) => {
         Chapter.findByIdAndUpdate(chapterId, { $set: { renderProgress: pct } }).catch(() => {});
       },

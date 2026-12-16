@@ -39,6 +39,8 @@ export interface IChapterDoc extends Document {
   audioCleanStatus?: 'idle' | 'cleaning' | 'done' | 'error';
   audioCleanProgress?: number;
   audioCleanError?: string;
+  /** One enhanced narration track for the whole chapter (built from all scenes) */
+  masterAudio?: any;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -63,11 +65,12 @@ const ChapterSchema = new Schema<IChapterDoc>(
     audioCleanStatus: { type: String, enum: ['idle', 'cleaning', 'done', 'error'], default: 'idle' },
     audioCleanProgress: { type: Number, default: 0 },
     audioCleanError: { type: String, default: '' },
+    masterAudio: StoredFileSchema,
   },
   { timestamps: true }
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Chapter && (!mongoose.models.Chapter.schema.path('originalCbz.objectKey') || !mongoose.models.Chapter.schema.path('recap') || !mongoose.models.Chapter.schema.path('renderStatus') || !mongoose.models.Chapter.schema.path('audioCleanStatus'))) mongoose.deleteModel('Chapter');
+if (mongoose.models.Chapter && (!mongoose.models.Chapter.schema.path('originalCbz.objectKey') || !mongoose.models.Chapter.schema.path('recap') || !mongoose.models.Chapter.schema.path('renderStatus') || !mongoose.models.Chapter.schema.path('audioCleanStatus') || !mongoose.models.Chapter.schema.path('masterAudio'))) mongoose.deleteModel('Chapter');
 
 export const Chapter: Model<IChapterDoc> = mongoose.models.Chapter || mongoose.model<IChapterDoc>('Chapter', ChapterSchema);

@@ -314,7 +314,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   const videoProps = useMemo(() => ({
     ...buildVideoProps(scenes, aspect, showSubtitles),
     bgm: bgmCfg?.url ? { url: bgmCfg.url, volume: bgmCfg.volume ?? 0.15 } : undefined,
-  }), [scenes, aspect, showSubtitles, bgmCfg?.url, bgmCfg?.volume]);
+    masterAudioUrl: chapter?.masterAudio?.url || undefined,
+  }), [scenes, aspect, showSubtitles, bgmCfg?.url, bgmCfg?.volume, chapter?.masterAudio?.url]);
   const timeline = useMemo(() => computeTimeline(videoProps.scenes), [videoProps.scenes]);
   const frameSize = FRAME_SIZE[aspect];
 
@@ -1035,6 +1036,39 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     }
   };
 
+  /** Build ONE enhanced master narration for the chapter — render then muxes
+      it onto a silent video (fast), and the preview plays it back. */
+  const [masterBuilding, setMasterBuilding] = useState(false);
+  const handleBuildMaster = async () => {
+    if (masterBuilding) return;
+    setMasterBuilding(true);
+    setAudioCleanMsg('Building master audio…');
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/master-audio`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Build failed');
+      // Poll until done
+      const iv = setInterval(async () => {
+        const s = await fetch(`/api/chapters/${chapterId}/master-audio`).then((r) => r.json()).catch(() => null);
+        if (!s?.success) return;
+        if (s.data.status === 'done' || s.data.status === 'error') {
+          clearInterval(iv);
+          setMasterBuilding(false);
+          const cRes = await fetch(`/api/chapters/${chapterId}`);
+          const cData = await cRes.json();
+          if (cData.success) setChapter(cData.data);
+          setAudioCleanMsg(s.data.status === 'done' ? `Master audio ready — ${s.data.message}` : s.data.message);
+          setTimeout(() => setAudioCleanMsg(''), 8000);
+        } else {
+          setAudioCleanMsg(`Building master audio… ${s.data.message || `${s.data.progress}%`}`);
+        }
+      }, 3000);
+    } catch (e: any) {
+      setMasterBuilding(false);
+      setAudioCleanMsg(`Master audio failed: ${e.message || 'unknown'}`);
+    }
+  };
+
   /** Global background music — ONE track for every series/chapter (Setting doc 'bgm'). */
   const handleBgmUpload = async (file: File | undefined) => {
     if (!file) return;
@@ -1635,6 +1669,16 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             <Wand2 className="w-3.5 h-3.5" />
             <span>Audio Cleanup</span>
           </Link>
+          <button
+            type="button"
+            onClick={handleBuildMaster}
+            disabled={masterBuilding}
+            className="bg-violet-700 hover:bg-violet-600 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow disabled:opacity-60"
+            title="Combine all scene voices into ONE enhanced master track — render then only muxes it (much faster) and preview plays the final mix"
+          >
+            {masterBuilding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span>{chapter?.masterAudio?.url ? 'Rebuild Master' : 'Master Audio'}</span>
+          </button>
           {audioCleanMsg && (
             <span className="text-cyan-300 text-[10px] font-semibold max-w-[170px] leading-tight">{audioCleanMsg}</span>
           )}
@@ -2363,6 +2407,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 aspect={aspect}
                 showSubtitles={videoProps.showSubtitles}
                 bgm={videoProps.bgm}
+                masterAudioUrl={chapter?.masterAudio?.url}
               />
               {videoProps.scenes.length === 0 && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-neutral-500 text-sm space-y-2 pointer-events-none">
@@ -2948,6 +2993,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     aspect={aspect}
                     showSubtitles={videoProps.showSubtitles}
                     bgm={videoProps.bgm}
+                    masterAudioUrl={chapter?.masterAudio?.url}
                   />
                 </div>
               </div>
