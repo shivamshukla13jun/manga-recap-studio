@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, use } from 'react';
 import Navbar from '@/components/Navbar';
 import Link from 'next/link';
-import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle, Check, X } from 'lucide-react';
+import { BookOpen, Film, Library, RefreshCw, Loader2, Upload, FileArchive, Trash2, AlertTriangle, Check, X, Sparkles, CheckSquare, Square } from 'lucide-react';
 import { formatBytes } from '@/lib/uploadWithProgress';
 import { extractCbzInBrowser, ClientPage } from '@/lib/cbzClient';
 import { extractPdfInBrowser } from '@/lib/pdfClient';
@@ -38,6 +38,12 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
   const [reviewPages, setReviewPages] = useState<
     (ClientPage & { text?: string; url: string; keep: boolean })[] | null
   >(null);
+
+  // Multi-chapter story generation queue
+  const [selectedChapters, setSelectedChapters] = useState<Set<string>>(new Set());
+  const [generating, setGenerating] = useState(false);
+  const [genProgress, setGenProgress] = useState<{ idx: number; total: number; chapterTitle: string; status: string } | null>(null);
+  const [genResults, setGenResults] = useState<{ chapterId: string; ok: boolean; msg: string }[]>([]);
 
   // Delete state
   const [deletingChapterId, setDeletingChapterId] = useState<string | null>(null);
@@ -274,6 +280,63 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
     } catch (err: any) {
       setDeleteError(err.message || 'Failed to delete series');
       setDeletingSeries(false);
+    }
+  };
+
+  const toggleChapter = (id: string) => {
+    setSelectedChapters((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  const selectAllChapters = () => setSelectedChapters(new Set(chapters.filter((c) => c.status === 'ready').map((c) => c._id)));
+  const selectNoneChapters = () => setSelectedChapters(new Set());
+
+  const handleGenerateStories = async () => {
+    if (generating || selectedChapters.size === 0) return;
+    setGenerating(true);
+    setGenResults([]);
+    setGenProgress(null);
+    try {
+      const res = await fetch(`/api/series/${seriesId}/generate-stories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapterIds: Array.from(selectedChapters) }),
+      });
+      if (!res.body) throw new Error('No response stream');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const ev = JSON.parse(line);
+            if (ev.type === 'start') setGenProgress({ idx: 0, total: ev.total, chapterTitle: '', status: 'Starting…' });
+            else if (ev.type === 'chapter_start') setGenProgress((p) => ({ idx: ev.idx, total: p?.total || 1, chapterTitle: ev.title, status: 'Generating…' }));
+            else if (ev.type === 'chapter_generating') setGenProgress((p) => ({ ...p!, status: 'AI generating story…' }));
+            else if (ev.type === 'chapter_done') {
+              setGenResults((r) => [...r, { chapterId: ev.chapterId, ok: true, msg: `${ev.stories} stories via ${ev.provider}` }]);
+              setGenProgress((p) => ({ ...p!, status: 'Done' }));
+            } else if (ev.type === 'chapter_error') {
+              setGenResults((r) => [...r, { chapterId: ev.chapterId, ok: false, msg: ev.error }]);
+            } else if (ev.type === 'chapter_skip') {
+              setGenResults((r) => [...r, { chapterId: ev.chapterId, ok: false, msg: ev.reason }]);
+            }
+          } catch { /* skip bad line */ }
+        }
+      }
+    } catch (err: any) {
+      setGenResults((r) => [...r, { chapterId: '', ok: false, msg: err.message || 'Request failed' }]);
+    } finally {
+      setGenerating(false);
+      setGenProgress(null);
     }
   };
 
@@ -603,12 +666,56 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
         )}
 
         {/* Chapters Section */}
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-3">
           <h2 className="text-xl font-bold text-white flex items-center space-x-2">
             <BookOpen className="w-5 h-5 text-indigo-400" />
             <span>Chapters ({chapters.length})</span>
           </h2>
+          {chapters.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button onClick={selectAllChapters} className="text-indigo-400 hover:text-indigo-300 text-xs font-semibold">Select all</button>
+              <button onClick={selectNoneChapters} className="text-neutral-400 hover:text-neutral-300 text-xs font-semibold">Select none</button>
+              <button
+                onClick={handleGenerateStories}
+                disabled={generating || selectedChapters.size === 0}
+                className="inline-flex items-center space-x-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all shadow"
+                title="Generate AI stories for selected chapters one by one (sequential queue)"
+              >
+                {generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{generating ? 'Generating…' : `Generate Stories (${selectedChapters.size})`}</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {/* Generation progress */}
+        {genProgress && (
+          <div className="bg-purple-600/10 border border-purple-500/30 rounded-xl px-4 py-3 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-purple-300 font-semibold">
+                Chapter {genProgress.idx + 1}/{genProgress.total}: {genProgress.chapterTitle}
+              </span>
+              <span className="text-purple-400">{genProgress.status}</span>
+            </div>
+            <div className="w-full bg-neutral-800 rounded-full h-1.5 overflow-hidden">
+              <div
+                className="bg-purple-500 h-full rounded-full transition-all duration-500"
+                style={{ width: `${Math.round(((genProgress.idx + (genProgress.status === 'Done' ? 1 : 0.5)) / genProgress.total) * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+        {genResults.length > 0 && !generating && (
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl px-4 py-3 space-y-1">
+            <p className="text-xs font-bold text-white mb-1">Generation results</p>
+            {genResults.map((r, i) => (
+              <p key={i} className={`text-xs ${r.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                {r.ok ? <Check className="w-3 h-3 inline mr-1" /> : <X className="w-3 h-3 inline mr-1" />}
+                {r.msg}
+              </p>
+            ))}
+          </div>
+        )}
 
         {chapters.length === 0 ? (
           <div className="text-center py-16 bg-neutral-900/50 rounded-2xl border border-neutral-800">
@@ -623,6 +730,16 @@ export default function SeriesDetailPage({ params }: { params: Promise<{ id: str
                 className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow hover:border-neutral-700 transition-all"
               >
                 <div className="flex items-center space-x-4">
+                  {/* Selection checkbox */}
+                  <button
+                    type="button"
+                    onClick={() => toggleChapter(chap._id)}
+                    disabled={chap.status !== 'ready'}
+                    className="flex-shrink-0 text-neutral-400 hover:text-indigo-400 disabled:opacity-30 transition-colors"
+                    title={chap.status === 'ready' ? 'Select for story generation' : 'Chapter not ready'}
+                  >
+                    {selectedChapters.has(chap._id) ? <CheckSquare className="w-5 h-5 text-indigo-400" /> : <Square className="w-5 h-5" />}
+                  </button>
                   <div className="w-12 h-12 rounded-xl bg-indigo-600/20 text-indigo-400 font-bold flex items-center justify-center text-lg flex-shrink-0">
                     {chap.chapterNumber}
                   </div>

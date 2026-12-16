@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Navbar from '@/components/Navbar';
 import {
   Key,
@@ -18,6 +18,10 @@ import {
   Bot,
   Download,
   CheckCircle2,
+  Volume2,
+  Play,
+  Square,
+  Music,
 } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
@@ -75,6 +79,207 @@ export default function SettingsPage() {
   const [newModel, setNewModel] = useState('');
   const [newOllamaModel, setNewOllamaModel] = useState('');
 
+  // TTS state
+  type TtsProvider = 'kokoro' | 'gemini' | 'elevenlabs' | 'azure' | 'openai' | 'playht' | 'edge';
+  interface TtsState { provider: TtsProvider; keys: Record<string, string>; voices: Record<string, string> }
+  interface VoiceOption { id: string; label: string; lang?: string; gender?: string; source?: string }
+  const [tts, setTts] = useState<TtsState | null>(null);
+  const [ttsVoices, setTtsVoices] = useState<VoiceOption[]>([]);
+  const [ttsKeyInputs, setTtsKeyInputs] = useState<Record<string, string>>({});
+  const [ttsTesting, setTtsTesting] = useState(false);
+  const [ttsTestAudio, setTtsTestAudio] = useState<string | null>(null);
+  const [ttsTestError, setTtsTestError] = useState('');
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Background music (global — one track for every series/chapter)
+  interface BgmState { url: string; fileName?: string; presetId?: string; volume: number }
+  const [bgm, setBgm] = useState<BgmState | null>(null);
+  const [bgmPresets, setBgmPresets] = useState<{ id: string; label: string; hint: string }[]>([]);
+  const [bgmUploading, setBgmUploading] = useState(false);
+  const [bgmTesting, setBgmTesting] = useState('');
+  const [bgmTestAudio, setBgmTestAudio] = useState<string | null>(null);
+  const [bgmTestLabel, setBgmTestLabel] = useState('');
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement>(null);
+
+  const loadBgm = async () => {
+    try {
+      const res = await fetch('/api/settings/bgm');
+      const data = await res.json();
+      if (data.success) {
+        setBgm(data.data.bgm);
+        setBgmPresets(data.data.presets || []);
+      }
+    } catch {}
+  };
+
+  const uploadBgm = async (file: File | undefined) => {
+    if (!file) return;
+    setBgmUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('music', file);
+      const res = await fetch('/api/settings/bgm', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.success) setBgm(data.data.bgm);
+      else setError(data.error || 'Music upload failed');
+    } catch { setError('Music upload failed'); }
+    finally {
+      setBgmUploading(false);
+      if (bgmInputRef.current) bgmInputRef.current.value = '';
+    }
+  };
+
+  const selectBgmPreset = async (presetId: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/settings/bgm', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ presetId }),
+      });
+      const data = await res.json();
+      if (data.success) setBgm(data.data.bgm);
+      else setError(data.error || 'Failed to select preset');
+    } catch { setError('Failed to select preset'); }
+    finally { setBusy(false); }
+  };
+
+  const setBgmVolume = async (v: number) => {
+    setBgm((prev) => (prev ? { ...prev, volume: v } : prev));
+    await fetch('/api/settings/bgm', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ volume: v }),
+    }).catch(() => {});
+  };
+
+  const removeBgm = async () => {
+    if (!confirm('Remove background music? It applies to ALL series/chapters.')) return;
+    await fetch('/api/settings/bgm', { method: 'DELETE' }).catch(() => {});
+    setBgm(null);
+  };
+
+  /** Hear a real chapter's narration + a music track before committing. */
+  const testBgm = async (presetId: string, label: string) => {
+    if (bgmTesting) return;
+    setBgmTesting(presetId || 'saved');
+    setBgmTestLabel(label);
+    if (bgmTestAudio) { URL.revokeObjectURL(bgmTestAudio); setBgmTestAudio(null); }
+    try {
+      const vol = bgm?.volume ?? 0.15;
+      const res = await fetch(`/api/settings/bgm/sample-mix?volume=${vol}${presetId ? `&presetId=${presetId}` : ''}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Test failed' }));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      setBgmTestAudio(URL.createObjectURL(blob));
+      setTimeout(() => { bgmAudioRef.current?.play().catch(() => {}); }, 100);
+    } catch (e: any) {
+      setError(`Music test failed: ${e.message || 'unknown'}`);
+    } finally { setBgmTesting(''); }
+  };
+
+  const TTS_PROVIDERS: { id: TtsProvider; label: string; desc: string; free: boolean }[] = [
+    { id: 'kokoro', label: 'Kokoro (Local)', desc: 'Free, self-hosted Docker', free: true },
+    { id: 'gemini', label: 'Gemini TTS', desc: 'Uses your existing Gemini key, 30+ voices', free: false },
+    { id: 'elevenlabs', label: 'ElevenLabs', desc: '~$0.30/1K chars, premium voices', free: false },
+    { id: 'azure', label: 'Azure Speech', desc: '~$0.015/1K chars, neural Hindi', free: false },
+    { id: 'openai', label: 'OpenAI TTS', desc: '~$0.015/1K chars, 6 voices', free: false },
+    { id: 'playht', label: 'PlayHT', desc: '~$0.05/1K chars, cloned voices', free: false },
+    { id: 'edge', label: 'Edge TTS (Free)', desc: 'Free Microsoft voices, 300+, no key needed', free: true },
+  ];
+
+  const TTS_KEY_FIELDS: Record<string, { key: string; label: string; placeholder: string }[]> = {
+    kokoro: [],
+    gemini: [], // No key needed — reuses existing Gemini API keys from above
+    elevenlabs: [{ key: 'elevenlabs', label: 'API Key', placeholder: 'xi-...' }],
+    azure: [
+      { key: 'azure', label: 'Speech Key', placeholder: 'Subscription key' },
+      { key: 'azureRegion', label: 'Region', placeholder: 'eastus' },
+    ],
+    openai: [{ key: 'openai', label: 'API Key', placeholder: 'sk-...' }],
+    playht: [
+      { key: 'playhtApiKey', label: 'API Key', placeholder: 'pk_live_...' },
+    ],
+    edge: [], // No API key needed
+  };
+
+  const loadTts = async () => {
+    try {
+      const res = await fetch('/api/settings/tts');
+      const data = await res.json();
+      if (data.success) {
+        setTts(data.data);
+        setTtsKeyInputs({});
+        loadTtsVoices(data.data.provider);
+      }
+    } catch {}
+  };
+
+  const loadTtsVoices = async (p?: string) => {
+    try {
+      const res = await fetch(`/api/tts/voices${p ? `?provider=${p}` : ''}`);
+      const data = await res.json();
+      if (data.success) setTtsVoices(data.data.voices || []);
+    } catch {}
+  };
+
+  const saveTts = async (update: Partial<TtsState>) => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch('/api/settings/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(update),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setTts(data.data);
+        setTtsKeyInputs({});
+        if (update.provider) loadTtsVoices(update.provider);
+      } else setError(data.error || 'Failed to save TTS settings');
+    } catch { setError('Failed to save TTS settings'); }
+    finally { setBusy(false); }
+  };
+
+  const testTts = async () => {
+    if (ttsTesting || !tts) return;
+    setTtsTesting(true);
+    setTtsTestError('');
+    if (ttsTestAudio) { URL.revokeObjectURL(ttsTestAudio); setTtsTestAudio(null); }
+    try {
+      // Send unsaved key inputs so user can test before saving
+      const keys: Record<string, string> = {};
+      for (const [k, v] of Object.entries(ttsKeyInputs)) {
+        if (v && !v.includes('…')) keys[k] = v;
+      }
+      const res = await fetch('/api/tts/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: tts.provider,
+          voice: tts.voices[tts.provider],
+          lang: 'hi',
+          keys: Object.keys(keys).length ? keys : undefined,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'Test failed' }));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      setTtsTestAudio(url);
+      // Auto-play
+      setTimeout(() => { ttsAudioRef.current?.play().catch(() => {}); }, 100);
+    } catch (e: any) {
+      setTtsTestError(e.message || 'Test failed');
+    } finally { setTtsTesting(false); }
+  };
+
   const refreshOllama = async () => {
     try {
       const res = await fetch('/api/settings/ollama');
@@ -88,10 +293,11 @@ export default function SettingsPage() {
 
   const load = async () => {
     try {
-      const [gRes, aiRes, oRes] = await Promise.all([
+      const [gRes, aiRes, oRes, ttsRes] = await Promise.all([
         fetch('/api/settings/gemini'),
         fetch('/api/settings/ai'),
         fetch('/api/settings/ollama'),
+        fetch('/api/settings/tts'),
       ]);
       const gData = await gRes.json();
       if (gData.success) setState(gData.data);
@@ -103,6 +309,12 @@ export default function SettingsPage() {
         setOllama(oData.data);
         setPulling(oData.data.pulling || {});
       }
+      const ttsData = await ttsRes.json();
+      if (ttsData.success) {
+        setTts(ttsData.data);
+        loadTtsVoices(ttsData.data.provider);
+      }
+      loadBgm();
     } catch {
       setError('Failed to load settings');
     } finally {
@@ -664,6 +876,233 @@ export default function SettingsPage() {
                   <span>Add model</span>
                 </button>
               </div>
+            </section>
+
+            {/* ---- TTS Voice Provider ---- */}
+            <section className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5">
+              <div className="flex items-center space-x-2 mb-1">
+                <Volume2 className="w-4 h-4 text-cyan-400" />
+                <h2 className="text-sm font-semibold uppercase tracking-wide">Voice (TTS) Provider</h2>
+              </div>
+              <p className="text-xs text-neutral-500 mb-4">
+                Pick a text-to-speech service for scene narration. Kokoro is free &amp; local; paid providers
+                offer higher-quality Hindi voices. Add an API key, pick a voice, and click Test to hear it.
+              </p>
+
+              {/* Provider cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-5">
+                {TTS_PROVIDERS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => saveTts({ provider: p.id })}
+                    className={`text-left border rounded-xl px-3 py-2.5 transition-colors ${
+                      tts?.provider === p.id
+                        ? 'border-cyan-500 bg-cyan-600/10'
+                        : 'border-neutral-800 bg-neutral-950 hover:border-neutral-700'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2">
+                      <div className={`w-2 h-2 rounded-full ${tts?.provider === p.id ? 'bg-cyan-400' : 'bg-neutral-700'}`} />
+                      <span className="text-xs font-semibold">{p.label}</span>
+                      {p.free && <span className="text-[9px] text-emerald-400 font-medium">FREE</span>}
+                    </div>
+                    <p className="text-[10px] text-neutral-500 mt-0.5">{p.desc}</p>
+                  </button>
+                ))}
+              </div>
+
+              {/* API key fields for the active provider */}
+              {tts && TTS_KEY_FIELDS[tts.provider]?.length > 0 && (
+                <div className="space-y-2 mb-4">
+                  <p className="text-xs font-semibold text-neutral-300">API Keys for {TTS_PROVIDERS.find((p) => p.id === tts.provider)?.label}</p>
+                  {TTS_KEY_FIELDS[tts.provider].map((f) => (
+                    <div key={f.key} className="flex space-x-2">
+                      <label className="text-xs text-neutral-400 w-20 pt-2 shrink-0">{f.label}</label>
+                      <input
+                        type="text"
+                        value={ttsKeyInputs[f.key] ?? tts.keys[f.key] ?? ''}
+                        onChange={(e) => setTtsKeyInputs((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                        placeholder={f.placeholder}
+                        className="flex-1 bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500"
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean: Record<string, string> = {};
+                      for (const [k, v] of Object.entries(ttsKeyInputs)) {
+                        if (v && !v.includes('\u2026')) clean[k] = v;
+                      }
+                      if (Object.keys(clean).length) saveTts({ keys: clean });
+                    }}
+                    disabled={busy || !Object.values(ttsKeyInputs).some((v) => v && !v.includes('\u2026'))}
+                    className="flex items-center space-x-1.5 bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    <Key className="w-3 h-3" />
+                    <span>Save Keys</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Gemini TTS note — no separate key needed */}
+              {tts?.provider === 'gemini' && (
+                <div className="mb-4 p-2.5 bg-emerald-950/50 border border-emerald-800/60 rounded-lg text-[11px] text-emerald-300">
+                  Uses your existing Gemini API keys from above — no extra key needed. Model: <code className="bg-neutral-800 px-1 rounded">gemini-2.5-flash-preview-tts</code>
+                </div>
+              )}
+
+              {/* Voice picker */}
+              {tts && ttsVoices.length > 0 && (
+                <div className="mb-4">
+                  <label className="text-xs font-semibold text-neutral-300 block mb-1.5">Voice</label>
+                  <select
+                    value={tts.voices[tts.provider] || ''}
+                    onChange={(e) => saveTts({ voices: { [tts.provider]: e.target.value } })}
+                    className="w-full bg-neutral-950 border border-neutral-800 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500"
+                  >
+                    {ttsVoices.map((v) => (
+                      <option key={v.id} value={v.source ? `${v.source}:${v.id}` : v.id}>
+                        {v.label}{v.gender ? ` (${v.gender})` : ''}{v.lang ? ` [${v.lang}]` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Test button + audio player */}
+              <div className="flex items-center space-x-3">
+                <button
+                  type="button"
+                  onClick={testTts}
+                  disabled={ttsTesting}
+                  className="flex items-center space-x-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/50 text-cyan-300 px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  {ttsTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{ttsTesting ? 'Generating\u2026' : 'Test Voice (Hindi sample)'}</span>
+                </button>
+                {ttsTestAudio && (
+                  <audio ref={ttsAudioRef} src={ttsTestAudio} controls className="h-8 flex-1" />
+                )}
+              </div>
+              {ttsTestError && (
+                <p className="text-xs text-red-400 mt-2">{ttsTestError}</p>
+              )}
+            </section>
+
+            {/* ---- Background Music (global) ---- */}
+            <section className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5">
+              <div className="flex items-center space-x-2 mb-1">
+                <Music className="w-4 h-4 text-emerald-400" />
+                <h2 className="text-sm font-semibold uppercase tracking-wide">Background Music</h2>
+              </div>
+              <p className="text-xs text-neutral-500 mb-4">
+                ONE track for every series &amp; chapter — loops under the narration in previews, exports and
+                renders. It also helps mask leftover hiss/breath noise under the voice. Use a preset below or
+                upload your own mp3/wav.
+              </p>
+
+              {/* Preset tracks */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4">
+                {bgmPresets.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`border rounded-xl px-3 py-2.5 transition-colors ${
+                      bgm?.presetId === p.id
+                        ? 'border-emerald-500 bg-emerald-600/10'
+                        : 'border-neutral-800 bg-neutral-950 hover:border-neutral-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <div className={`w-2 h-2 rounded-full shrink-0 ${bgm?.presetId === p.id ? 'bg-emerald-400' : 'bg-neutral-700'}`} />
+                        <span className="text-xs font-semibold truncate">{p.label}</span>
+                      </div>
+                      <div className="flex items-center space-x-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => testBgm(p.id, p.label)}
+                          disabled={!!bgmTesting}
+                          className="flex items-center space-x-1 px-2 py-1 rounded-lg bg-cyan-600/20 border border-cyan-500/40 text-cyan-300 text-[10px] font-semibold disabled:opacity-50"
+                          title="Hear it mixed with a real chapter narration"
+                        >
+                          {bgmTesting === p.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                          <span>Test</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectBgmPreset(p.id)}
+                          disabled={busy}
+                          className="px-2 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold disabled:opacity-50"
+                        >
+                          {bgm?.presetId === p.id ? 'Active' : 'Use'}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-neutral-500 mt-1">{p.hint}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Custom upload */}
+              <div className="flex items-center space-x-2 mb-4">
+                <input ref={bgmInputRef} type="file" accept="audio/*" className="hidden" onChange={(e) => uploadBgm(e.target.files?.[0])} />
+                <button
+                  type="button"
+                  onClick={() => bgmInputRef.current?.click()}
+                  disabled={bgmUploading}
+                  className="flex items-center space-x-1.5 px-3.5 py-2 rounded-lg bg-neutral-800 border border-neutral-700 text-neutral-200 hover:border-neutral-500 text-xs font-semibold disabled:opacity-50"
+                >
+                  {bgmUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5 rotate-180" />}
+                  <span>{bgm?.fileName ? `Replace (${bgm.fileName.slice(0, 24)})` : 'Upload your own track'}</span>
+                </button>
+                {bgm && !bgm.presetId && (
+                  <button
+                    type="button"
+                    onClick={() => testBgm('', 'your track')}
+                    disabled={!!bgmTesting}
+                    className="flex items-center space-x-1 px-3 py-2 rounded-lg bg-cyan-600/20 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50"
+                  >
+                    {bgmTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    <span>Test</span>
+                  </button>
+                )}
+                {bgm && (
+                  <button
+                    type="button"
+                    onClick={removeBgm}
+                    className="px-2.5 py-2 rounded-lg bg-neutral-800 border border-neutral-700 text-neutral-400 hover:text-rose-300 hover:border-rose-700"
+                    title="Remove music"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Volume */}
+              {bgm && (
+                <div className="flex items-center space-x-3 mb-3">
+                  <label className="text-xs font-semibold text-neutral-300 shrink-0">Music volume</label>
+                  <input
+                    type="range" min={0} max={0.5} step={0.01}
+                    value={bgm.volume ?? 0.15}
+                    onChange={(e) => setBgmVolume(parseFloat(e.target.value))}
+                    className="flex-1 accent-emerald-500"
+                  />
+                  <span className="text-xs text-neutral-400 w-10 text-right">{Math.round((bgm.volume ?? 0.15) * 100)}%</span>
+                </div>
+              )}
+
+              {/* Sample-mix player */}
+              {bgmTestAudio && (
+                <div className="mt-2">
+                  <p className="text-[11px] text-neutral-400 mb-1">
+                    Sample: real chapter narration + <span className="text-emerald-300">{bgmTestLabel}</span>
+                  </p>
+                  <audio ref={bgmAudioRef} src={bgmTestAudio} controls className="h-9 w-full" />
+                </div>
+              )}
             </section>
           </div>
         ) : null}

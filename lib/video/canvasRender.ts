@@ -56,7 +56,9 @@ function drawCleanedImage(
   const kept = segments.reduce((s, seg) => s + seg.end - seg.start, 0) || 1;
   const iw = img.width || 1;
   const ih = img.height || 1;
-  const filter = FILTERS[scene.visualFx] || 'none';
+  // Panels get a light enhancement pass always (pops color/contrast like a graded recap video)
+  const ENHANCE = 'contrast(1.07) saturate(1.15) brightness(1.02)';
+  const filter = `${ENHANCE} ${FILTERS[scene.visualFx] || ''}`.trim();
   const blurPx = Math.max(8, imgW * 0.015);
 
   ctx.save();
@@ -71,7 +73,7 @@ function drawCleanedImage(
     const dy = top + (seg.offset / kept) * imgH;
     const dh = (segH / kept) * imgH;
     ctx.save();
-    if (filter !== 'none') ctx.filter = filter;
+    ctx.filter = filter;
     ctx.drawImage(img, 0, sy, iw, sh, left, dy, imgW, dh);
     ctx.restore();
 

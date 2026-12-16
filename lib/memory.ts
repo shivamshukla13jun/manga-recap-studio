@@ -89,6 +89,51 @@ function nameInText(name: string, source: string): boolean {
  * the AI merely guessed are dropped. Best-effort: returns false when the AI
  * output can't be used.
  */
+/**
+ * Persist a recap + characters however they were produced — the whole-chapter
+ * Gemini call already returns them inside its ONE response, so saving them
+ * must not cost a second request. New names are still only remembered when
+ * they really appear in the chapter's source text.
+ */
+export async function saveChapterMemory(
+  chapterId: string,
+  parsed: { recap?: string; characters?: any[] } | null
+): Promise<boolean> {
+  await connectDB();
+  const chapter: any = await Chapter.findById(chapterId).lean();
+  if (!chapter) return false;
+  const pages: any[] = await Page.find({ chapterId, status: { $ne: 'deleted' } }).sort({ order: 1 }).lean();
+  const source = await chapterSourceText(chapterId, pages);
+  const known = chapter.seriesId ? await getKnownCharacters(chapter.seriesId) : [];
+  const recap = String(parsed?.recap || '').trim();
+  if (!recap) return false;
+  await Chapter.findByIdAndUpdate(chapterId, { $set: { recap } });
+
+  if (chapter.seriesId && Array.isArray(parsed?.characters)) {
+    const merged = new Map<string, Character>(known.map((c) => [c.name.trim(), c]));
+    for (const c of parsed.characters) {
+      const name = String(c?.name || '').trim();
+      if (!name) continue;
+      const old = merged.get(name);
+      if (!old) {
+        // new name: it must really be in the source text (as written there, or in Devanagari);
+        // with no source text yet (image-only chapter) names wait until the scenes have been read
+        if (!source) continue;
+        const spelled = String(c?.nameInSource || '').trim();
+        if (!nameInText(spelled, source) && !nameInText(name, source)) continue;
+      }
+      merged.set(name, {
+        name,
+        description: String(c?.description || old?.description || '').trim(),
+        role: String(c?.role || old?.role || '').trim(),
+        firstChapter: old?.firstChapter ?? chapter.chapterNumber,
+      });
+    }
+    await Series.findByIdAndUpdate(chapter.seriesId, { $set: { bible: { characters: [...merged.values()] } } });
+  }
+  return true;
+}
+
 export async function updateChapterMemory(chapterId: string): Promise<boolean> {
   await connectDB();
   const chapter: any = await Chapter.findById(chapterId).lean();
@@ -114,31 +159,5 @@ Return STRICT JSON only:
 Rules: list ONLY characters whose NAME is explicitly written or spoken in the text. Characters that are never named (e.g. "the boy", "the old man") must NOT be listed. Never guess or invent a name. No markdown, nothing outside the JSON.`;
 
   const parsed = parseJsonObject(await generateAIText(prompt));
-  const recap = String(parsed?.recap || '').trim();
-  if (!recap) return false;
-  await Chapter.findByIdAndUpdate(chapterId, { $set: { recap } });
-
-  if (chapter.seriesId && Array.isArray(parsed.characters)) {
-    const merged = new Map<string, Character>(known.map((c) => [c.name.trim(), c]));
-    for (const c of parsed.characters) {
-      const name = String(c?.name || '').trim();
-      if (!name) continue;
-      const old = merged.get(name);
-      if (!old) {
-        // new name: it must really be in the source text (as written there, or in Devanagari);
-        // with no source text yet (image-only chapter) names wait until the scenes have been read
-        if (!source) continue;
-        const spelled = String(c?.nameInSource || '').trim();
-        if (!nameInText(spelled, source) && !nameInText(name, source)) continue;
-      }
-      merged.set(name, {
-        name,
-        description: String(c?.description || old?.description || '').trim(),
-        role: String(c?.role || old?.role || '').trim(),
-        firstChapter: old?.firstChapter ?? chapter.chapterNumber,
-      });
-    }
-    await Series.findByIdAndUpdate(chapter.seriesId, { $set: { bible: { characters: [...merged.values()] } } });
-  }
-  return true;
+  return saveChapterMemory(chapterId, parsed);
 }

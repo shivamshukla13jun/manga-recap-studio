@@ -61,8 +61,13 @@ const nextConfig: NextConfig = {
   // pdfjs-dist must stay external too: the server-side extractor imports its
   // worker via a real Node file:// URL, which webpack would rewrite to a
   // bogus vendor-chunks path if bundled.
-  serverExternalPackages: ['minio', 'multer', 'pdfjs-dist'],
-  webpack: (config, { dev }) => {
+  serverExternalPackages: ['minio', 'multer', 'pdfjs-dist', '@echogarden/rnnoise-wasm'],
+  webpack: (config, { dev, isServer }) => {
+    // @echogarden/rnnoise-wasm's emscripten glue does `await import("module")`
+    // inside a Node-only branch — stub it out for the browser bundle.
+    if (!isServer) {
+      config.resolve.fallback = { ...config.resolve.fallback, module: false };
+    }
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
     if (dev && process.env.DISABLE_HMR === 'true') {

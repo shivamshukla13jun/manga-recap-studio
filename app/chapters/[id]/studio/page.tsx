@@ -33,6 +33,7 @@ import { MIN_WORDS_PER_SCENE, countWords, narrationSeconds } from '@/lib/video/p
 import { detectBubbleCleanup, type BubbleCleanup } from '@/lib/video/bubbles';
 import SceneCleanupEditor from '@/components/video/SceneCleanupEditor';
 import { renderVideoToBlob } from '@/lib/video/exportVideo';
+import { moodPickFor } from '@/lib/video/moodFx';
 import {
   Film,
   Plus,
@@ -65,6 +66,8 @@ import {
   ToggleLeft,
   ToggleRight,
   Wand2,
+  BookOpen,
+  Music,
 } from 'lucide-react';
 
 export const dynamic = 'force-dynamic';
@@ -184,9 +187,23 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   const [exportLabel, setExportLabel] = useState('');
   const exportAbortRef = useRef<AbortController | null>(null);
 
+  // Server-side FFmpeg render state
+  const [rendering, setRendering] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [renderStatus, setRenderStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
+  const [renderVideoUrl, setRenderVideoUrl] = useState<string | null>(null);
+  const [renderError, setRenderError] = useState('');
+
+  // In-place audio cleanup state
+  const [audioCleanMsg, setAudioCleanMsg] = useState('');
+
   // Video output & player state
   const [aspect, setAspect] = useState<Aspect>('16:9');
   const [showSubtitles, setShowSubtitles] = useState(false);
+  /** Global background music — ONE track for every series/chapter (Setting doc 'bgm'). */
+  const bgmInputRef = useRef<HTMLInputElement>(null);
+  const [bgmCfg, setBgmCfg] = useState<{ url: string; fileName?: string; volume: number } | null>(null);
+  const [bgmUploading, setBgmUploading] = useState(false);
   const [playheadFrame, setPlayheadFrame] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [splitting, setSplitting] = useState(false);
@@ -246,6 +263,9 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           fetch(`/api/chapters/${chapterId}/pages`),
           fetch(`/api/scenes?chapterId=${chapterId}`),
         ]);
+        fetch('/api/settings/bgm').then((r) => r.json()).then((d) => {
+          if (d.success) setBgmCfg(d.data.bgm);
+        }).catch(() => {});
         const cData = await chapRes.json();
         const pData = await pagesRes.json();
         const sData = await scenesRes.json();
@@ -291,7 +311,10 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     })();
   }, [scenes]);
 
-  const videoProps = useMemo(() => buildVideoProps(scenes, aspect, showSubtitles), [scenes, aspect, showSubtitles]);
+  const videoProps = useMemo(() => ({
+    ...buildVideoProps(scenes, aspect, showSubtitles),
+    bgm: bgmCfg?.url ? { url: bgmCfg.url, volume: bgmCfg.volume ?? 0.15 } : undefined,
+  }), [scenes, aspect, showSubtitles, bgmCfg?.url, bgmCfg?.volume]);
   const timeline = useMemo(() => computeTimeline(videoProps.scenes), [videoProps.scenes]);
   const frameSize = FRAME_SIZE[aspect];
 
@@ -433,6 +456,28 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
   /** Apply a single field (duration / transition / effects / visualEffect) to every scene. */
   const applyFieldToAllScenes = (field: string, value: any) => {
     scenes.forEach((s) => patchScene(s._id, { [field]: value }));
+  };
+
+  /** Detect each scene's mood from its narration and auto-assign fitting
+      camera motion + visual FX + transition (action→shake/speed-lines,
+      sad→rain, mystery→vignette, heroic→bloom, dramatic→letterbox). */
+  const handleAutoFx = () => {
+    if (!scenes.length) return;
+    const counts: Record<string, number> = {};
+    scenes.forEach((s) => {
+      const pick = moodPickFor(`${s.narrationHi || ''} ${s.narration || ''}`);
+      counts[pick.mood] = (counts[pick.mood] || 0) + 1;
+      patchScene(s._id, {
+        effects: pick.effects,
+        visualEffect: pick.visualEffect,
+        transition: pick.transition,
+        camera: presetCamera(pick.camera, aspect, s.imageWidth, effectiveImageHeight(s)),
+      });
+    });
+    setAudioCleanMsg(
+      `Auto FX by mood — ${Object.entries(counts).map(([m, n]) => `${m} ×${n}`).join(', ')}`
+    );
+    setTimeout(() => setAudioCleanMsg(''), 8000);
   };
 
   /** Tiny "apply to all scenes" button placed next to inspector field labels. */
@@ -737,24 +782,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
     return targets.length - failed;
   };
 
-  const runStoryForAll = async (overwrite: boolean) => {
-    if (aiGenProgress || generatingStory) return;
-    // Pages with no embedded text (scanned/CBZ) can't be told scene-by-scene —
-    // read the whole chapter in one AI pass instead.
-    if (pages.length && !pages.some((p) => (p.extractedText || '').trim()) && !pages.some((p) => p.aiStory)) {
-      await runStoryFromPdf(overwrite);
-      return;
-    }
-    const targets = scenes.filter((s) => overwrite || !s.narrationHi?.trim());
-    if (!targets.length) {
-      setAiGenMessage('Every scene already has a story — use "Re-story all" to rewrite.');
-      setTimeout(() => setAiGenMessage(''), 5000);
-      return;
-    }
-    const done = await runForScenes(targets, generateStoryForScene);
-    setAiGenMessage(`Story written for ${done}/${targets.length} scenes`);
-    setTimeout(() => setAiGenMessage(''), 6000);
-  };
 
   /** Chapters uploaded before PDF storage existed can backfill the source
    *  document here — Gemini's whole-chapter generation reads it. */
@@ -798,8 +825,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
           (data.data.fallbackReason ? ` — fell back: ${data.data.fallbackReason}` : '')
       );
       setTimeout(() => setAiGenMessage(''), 6000);
-      // Scenes already exist: re-match narration to each scene's own picture + dialogue
-      if (scenes.length > 0) await alignScenes(scenes);
     } catch (e: any) {
       alert(e.message || 'Story generation failed');
     } finally {
@@ -823,9 +848,32 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       setTimeout(() => setAiGenMessage(''), 5000);
       return;
     }
-    const done = await runForScenes(targets, generateVoiceForScene);
-    setAiGenMessage(`Voice generated for ${done}/${targets.length} scenes`);
-    setTimeout(() => setAiGenMessage(''), 6000);
+    // Batch TTS — one API request for the entire chapter
+    setAiGenProgress({ done: 0, total: targets.length });
+    setAiGenMessage('Generating voice for all scenes in one request…');
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lang: ttsLang, voice: ttsVoice || undefined, overwrite }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Batch voice generation failed');
+      // Refresh scenes from server to pick up new audio
+      await refreshOcrResults();
+      const gen = data.data?.generated || 0;
+      const dur = data.data?.totalDuration || 0;
+      setAiGenMessage(
+        `Voice generated for ${gen} scenes in 1 request` +
+        (dur ? ` (${dur}s total audio)` : '') +
+        (data.data?.provider ? ` via ${data.data.provider}` : '')
+      );
+    } catch (e: any) {
+      setAiGenMessage(e.message || 'Batch voice generation failed');
+    } finally {
+      setAiGenProgress(null);
+      setTimeout(() => setAiGenMessage(''), 8000);
+    }
   };
 
   /* ---------- Page ops: split, reorder, insert ---------- */
@@ -920,6 +968,105 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       exportAbortRef.current = null;
       setExporting(false);
     }
+  };
+
+  /** Kick off a server-side FFmpeg render, then poll for completion. */
+  const handleServerRender = async () => {
+    if (rendering || !scenes.length) return;
+    setRendering(true);
+    setRenderStatus('rendering');
+    setRenderProgress(0);
+    setRenderError('');
+    setRenderVideoUrl(null);
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aspect }),
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Render start failed');
+
+      // Poll progress
+      const poll = setInterval(async () => {
+        try {
+          const r = await fetch(`/api/chapters/${chapterId}/render`);
+          const d = await r.json();
+          if (!d.success) return;
+          setRenderProgress(d.data.progress || 0);
+          if (d.data.status === 'done') {
+            clearInterval(poll);
+            setRenderStatus('done');
+            setRenderVideoUrl(d.data.video?.url || null);
+            setRendering(false);
+          } else if (d.data.status === 'error') {
+            clearInterval(poll);
+            setRenderStatus('error');
+            setRenderError(d.data.error || 'Render failed');
+            setRendering(false);
+          }
+        } catch { /* retry on next tick */ }
+      }, 2000);
+    } catch (e: any) {
+      setRenderStatus('error');
+      setRenderError(e.message || 'Render failed');
+      setRendering(false);
+    }
+  };
+
+  /** Delete scenes that have no audio, then refresh the list. */
+  const handleRemoveAudioless = async () => {
+    const audioless = scenes.filter((s) => !s.audio?.objectKey).length;
+    if (!audioless) {
+      setAudioCleanMsg('Every scene already has audio');
+      setTimeout(() => setAudioCleanMsg(''), 4000);
+      return;
+    }
+    if (!confirm(`Remove ${audioless} scene(s) that have no audio?`)) return;
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/remove-audioless`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Remove failed');
+      setAudioCleanMsg(`Removed ${data.data.removed} scene(s) without audio`);
+      await refreshOcrResults();
+      setTimeout(() => setAudioCleanMsg(''), 6000);
+    } catch (e: any) {
+      setAudioCleanMsg(`Remove failed: ${e.message || 'unknown'}`);
+    }
+  };
+
+  /** Global background music — ONE track for every series/chapter (Setting doc 'bgm'). */
+  const handleBgmUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setBgmUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('music', file);
+      const res = await fetch('/api/settings/bgm', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Upload failed');
+      setBgmCfg(data.data.bgm);
+    } catch (e: any) {
+      alert(`Music upload failed: ${e.message || 'unknown'}`);
+    } finally {
+      setBgmUploading(false);
+      if (bgmInputRef.current) bgmInputRef.current.value = '';
+    }
+  };
+
+  const handleBgmVolume = async (v: number) => {
+    setBgmCfg((prev) => (prev ? { ...prev, volume: v } : prev));
+    await fetch('/api/settings/bgm', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ volume: v }),
+    }).catch(() => {});
+  };
+
+  const handleBgmRemove = async () => {
+    if (!confirm('Remove background music? It applies to ALL series/chapters.')) return;
+    await fetch('/api/settings/bgm', { method: 'DELETE' }).catch(() => {});
+    setBgmCfg(null);
   };
 
   // EN→HI translation runs as a queued background job; the 5s poller reports
@@ -1125,8 +1272,6 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
       setSelectedPageIds([]);
       // Auto-cut blank gaps on the pages just added
       await autoCutBlankGapsAll(created, true);
-      // Narration must match each scene's own picture + dialogue
-      void alignScenes(created); // runs in the background with live progress
     } catch (err) {
       console.error(err);
       alert('Error adding pages to the video');
@@ -1444,6 +1589,55 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
             {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             <span>{exporting ? exportLabel : 'Preview & Export'}</span>
           </button>
+
+          {/* Server-side FFmpeg render */}
+          <button
+            type="button"
+            onClick={handleServerRender}
+            disabled={rendering || scenes.length === 0}
+            className="bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow"
+            title="Render video on the server with FFmpeg and save to cloud for preview/download"
+          >
+            {rendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+            <span>{rendering ? `Rendering ${renderProgress}%` : 'Render & Save'}</span>
+          </button>
+          {renderStatus === 'done' && renderVideoUrl && (
+            <a
+              href={renderVideoUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/30 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all"
+              title="Download the rendered MP4 from cloud"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download MP4</span>
+            </a>
+          )}
+          {renderStatus === 'error' && renderError && (
+            <span className="text-red-400 text-[10px] max-w-[150px] truncate" title={renderError}>Render failed</span>
+          )}
+
+          <Link
+            href={`/chapters/${chapterId}/teleprompter`}
+            className="bg-amber-600 hover:bg-amber-500 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow"
+            title="Open the teleprompter — read the script scene by scene while recording your voice"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Teleprompter</span>
+          </Link>
+
+          {/* Audio cleanup — dedicated review page: preview cleaned audio, then save per-scene */}
+          <Link
+            href={`/chapters/${chapterId}/audio-cleanup`}
+            className="bg-cyan-700 hover:bg-cyan-600 text-white px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow"
+            title="Open the audio cleanup page — denoise + enhance every scene's voice, preview before you save"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Audio Cleanup</span>
+          </Link>
+          {audioCleanMsg && (
+            <span className="text-cyan-300 text-[10px] font-semibold max-w-[170px] leading-tight">{audioCleanMsg}</span>
+          )}
 
           <button
             type="button"
@@ -1784,7 +1978,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 onClick={() => alignScenes(scenes)}
                 disabled={!!aiGenProgress || batchAdding || scenes.length === 0}
                 className="w-full bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                title="A vision model reads each scene's own speech bubbles + action, then the narration is rewritten to match exactly that scene"
+                title="Optional: a vision model reads each scene's own speech bubbles + action, then the narration is rewritten to match exactly that scene — costs 2 AI requests per scene"
               >
                 <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Match narration to scenes</span>
@@ -1858,9 +2052,9 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     value={ttsVoice}
                     onChange={(e) => changeTtsVoice(e.target.value)}
                     className="flex-1 min-w-0 bg-neutral-950 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
-                    title="Kokoro voice"
+                    title="TTS voice (configured in /settings)"
                   >
-                    <option value="">Auto voice ({ttsLang === 'hi' ? 'hf_alpha' : 'af_heart'})</option>
+                    <option value="">Auto voice</option>
                     {kokoroVoices.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label}
@@ -1876,8 +2070,8 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
                     title={
                       kokoroAvailable
-                        ? `Kokoro TTS for scenes without audio (speaks the ${ttsLang === 'hi' ? 'Hindi' : 'English'} narration)`
-                        : 'Kokoro TTS container not reachable — run docker compose up -d'
+                        ? `Generate voice for all scenes in 1 request (speaks ${ttsLang === 'hi' ? 'Hindi' : 'English'} narration)`
+                        : 'TTS provider not ready — check /settings'
                     }
                   >
                     <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -1886,12 +2080,12 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                   <button
                     type="button"
                     onClick={() => {
-                      if (confirm('Regenerate Kokoro voiceover for ALL scenes and REPLACE existing audio?'))
+                      if (confirm('Regenerate voiceover for ALL scenes in 1 request and REPLACE existing audio?'))
                         runVoicesForAll(true);
                     }}
                     disabled={!!aiGenProgress || !storyDone || !kokoroAvailable}
                     className="bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-xs font-semibold py-2 px-2 rounded-xl flex items-center justify-center space-x-1.5 transition-all disabled:opacity-50"
-                    title="Re-generate voiceover for every scene"
+                    title="Re-generate voiceover for every scene in 1 request"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
                     <span>Re-voice all</span>
@@ -2093,6 +2287,67 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 {showSubtitles ? <Eye className="w-3.5 h-3.5 text-purple-400" /> : <EyeOff className="w-3.5 h-3.5" />}
                 <span>Subtitles EN + HI: {showSubtitles ? 'On' : 'Off'}</span>
               </button>
+              <button
+                type="button"
+                onClick={handleAutoFx}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 bg-neutral-800 border border-neutral-700 text-neutral-200 hover:text-amber-300 hover:border-amber-700 transition-all"
+                title="Detect each scene's mood from its narration and auto-pick fitting camera move + FX + transition"
+              >
+                <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+                <span>Auto FX (mood)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRemoveAudioless}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 bg-neutral-800 border border-neutral-700 text-neutral-200 hover:text-rose-300 hover:border-rose-700 transition-all"
+                title="Delete scenes that have no voice audio — silent scenes won't appear in the video"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                <span>Remove no-audio scenes{scenes.length ? ` (${scenes.filter((s) => !s.audio?.objectKey).length})` : ''}</span>
+              </button>
+              <input
+                ref={bgmInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => handleBgmUpload(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                onClick={() => bgmInputRef.current?.click()}
+                disabled={bgmUploading}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1.5 border transition-all ${
+                  bgmCfg?.url
+                    ? 'bg-emerald-950 border-emerald-600 text-emerald-200'
+                    : 'bg-neutral-800 border-neutral-700 text-neutral-200 hover:text-white'
+                }`}
+                title="One background music track for ALL series/chapters — loops under narration in preview, export and render"
+              >
+                {bgmUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Music className="w-3.5 h-3.5 text-emerald-400" />}
+                <span>{bgmCfg?.url ? (bgmCfg.fileName || 'Music').slice(0, 18) : 'Add Music'}</span>
+              </button>
+              {bgmCfg?.url && (
+                <>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.5}
+                    step={0.01}
+                    value={bgmCfg.volume ?? 0.15}
+                    onChange={(e) => handleBgmVolume(parseFloat(e.target.value))}
+                    className="w-20 accent-emerald-500"
+                    title={`Music volume ${Math.round((bgmCfg.volume ?? 0.15) * 100)}%`}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleBgmRemove}
+                    className="px-2 py-1.5 rounded-xl text-xs bg-neutral-800 border border-neutral-700 text-neutral-400 hover:text-rose-300 hover:border-rose-700"
+                    title="Remove music (applies to all series)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -2107,6 +2362,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                 scenes={videoProps.scenes}
                 aspect={aspect}
                 showSubtitles={videoProps.showSubtitles}
+                bgm={videoProps.bgm}
               />
               {videoProps.scenes.length === 0 && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-neutral-500 text-sm space-y-2 pointer-events-none">
@@ -2691,6 +2947,7 @@ export default function VideoStudioPage({ params }: { params: Promise<{ id: stri
                     scenes={videoProps.scenes}
                     aspect={aspect}
                     showSubtitles={videoProps.showSubtitles}
+                    bgm={videoProps.bgm}
                   />
                 </div>
               </div>

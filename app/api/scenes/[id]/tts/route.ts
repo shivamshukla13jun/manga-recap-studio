@@ -2,19 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/mongodb';
 import { Scene } from '@/models/Scene';
 import { uploadFile, deleteFile } from '@/lib/minio';
-import { kokoroReachable, generateKokoroSpeech, wavDurationSeconds, fixWavHeader } from '@/lib/kokoro';
+import { synthesize, getTtsConfig, providerReady, type TtsProvider } from '@/lib/tts';
 
 export const dynamic = 'force-dynamic';
 
-// POST /api/scenes/[id]/tts — synthesize the scene's narration with Kokoro and
-// store the WAV in MinIO as scene.audio.
-// Body: { lang?: 'en' | 'hi', voice?: string, speed?: number }
+// POST /api/scenes/[id]/tts — synthesize the scene's narration with the
+// active TTS provider and store the audio in MinIO as scene.audio.
+// Body: { lang?: 'en' | 'hi', voice?: string, provider?: TtsProvider }
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
-    const lang = body.lang === 'hi' ? 'hi' : 'en';
-    const speed = Math.min(2, Math.max(0.5, Number(body.speed) || 1));
+    const lang: 'hi' | 'en' = body.lang === 'hi' ? 'hi' : 'en';
 
     await connectDB();
     const scene = await Scene.findById(id);
@@ -28,32 +27,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
 
-    if (!(await kokoroReachable())) {
+    const cfg = await getTtsConfig();
+    const provider: TtsProvider = (body.provider as TtsProvider) || cfg.provider;
+    const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : undefined;
+
+    if (!(await providerReady(provider, cfg))) {
       return NextResponse.json(
-        { success: false, error: 'Kokoro TTS is unreachable — start the kokoro-tts container (docker compose up -d)' },
+        { success: false, error: `TTS provider "${provider}" is not configured or unreachable — check /settings` },
         { status: 503 }
       );
     }
 
-    const voice =
-      typeof body.voice === 'string' && body.voice.trim()
-        ? body.voice.trim()
-        : lang === 'hi'
-          ? 'hf_alpha'
-          : 'af_heart';
+    const result = await synthesize(text, { provider, voice, lang, config: cfg });
 
-    const wav = fixWavHeader(await generateKokoroSpeech(text, {
-      voice,
-      speed,
-      langCode: lang === 'hi' ? 'h' : 'a',
-    }));
-    const duration = wavDurationSeconds(wav);
-
+    const ext = result.format === 'wav' ? 'wav' : 'mp3';
+    const mime = result.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
     const stored = await uploadFile(
-      wav,
-      `chapters/${scene.chapterId}/audio/${id}-tts-${Date.now()}.wav`,
-      `narration-${id}.wav`,
-      'audio/wav'
+      result.audio,
+      `chapters/${scene.chapterId}/audio/${id}-tts-${Date.now()}.${ext}`,
+      `narration-${id}.${ext}`,
+      mime
     );
 
     // Clean up the previous audio object
@@ -62,12 +55,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     scene.audio = {
       url: stored.url,
       objectKey: stored.objectKey,
-      duration,
-      format: 'wav',
+      duration: result.duration,
+      format: ext,
       fileSize: stored.fileSize,
     } as any;
     // Fit the scene length to its voiceover so playback never cuts the audio
-    if (duration > 0) scene.duration = Math.ceil((duration + 0.3) * 2) / 2;
+    if (result.duration > 0) scene.duration = Math.ceil((result.duration + 0.3) * 2) / 2;
     await scene.save();
 
     return NextResponse.json({ success: true, data: scene });

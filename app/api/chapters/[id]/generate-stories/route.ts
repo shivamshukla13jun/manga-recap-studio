@@ -9,7 +9,7 @@ import { aiConfigured } from '@/lib/ai';
 import { generateChapterStories } from '@/lib/story';
 import { splitStoryForSegments } from '@/lib/storySplit';
 import { narrationSeconds } from '@/lib/video/pacing';
-import { buildMemoryContext, updateChapterMemory } from '@/lib/memory';
+import { buildMemoryContext, saveChapterMemory, updateChapterMemory } from '@/lib/memory';
 import { keptFraction } from '@/lib/video/cleanup';
 
 export const dynamic = 'force-dynamic';
@@ -97,7 +97,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const series = chapter.seriesId ? await Series.findById(chapter.seriesId).lean().catch(() => null) : null;
 
-    const { stories, provider, fallbackReason } = await generateChapterStories({
+    const { stories, provider, fallbackReason, memory } = await generateChapterStories({
       pages: pages.map((p) => ({ order: p.order, extractedText: p.extractedText })),
       pdfBuffer,
       seriesTitle: (series as any)?.title,
@@ -136,8 +136,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       }
     }
 
-    // Remember this chapter (recap + characters) for the chapters that follow
-    const memoryUpdated = await updateChapterMemory(chapterId).catch((e) => {
+    // Remember this chapter (recap + characters) for the chapters that follow.
+    // Gemini's single response already carries them — only spend a second AI
+    // request on the dedicated memory pass when the model omitted them.
+    const memoryUpdated = await (memory?.recap
+      ? saveChapterMemory(chapterId, memory)
+      : updateChapterMemory(chapterId)
+    ).catch((e) => {
       console.warn('[generate-stories] memory update failed:', e?.message || e);
       return false;
     });

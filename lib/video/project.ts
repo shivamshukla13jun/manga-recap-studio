@@ -79,6 +79,8 @@ export interface WebtoonVideoProps {
   scenes: VideoScene[];
   aspect: Aspect;
   showSubtitles: boolean;
+  /** Background music — looped under narration, faded out at the end. */
+  bgm?: { url: string; volume: number };
 }
 
 /** Remote images go through the same-origin proxy so they can be drawn to a canvas on export. */

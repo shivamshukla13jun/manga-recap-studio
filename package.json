@@ -10,6 +10,7 @@
     "clean": "next clean"
   },
   "dependencies": {
+    "@echogarden/rnnoise-wasm": "^0.2.0",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@google/genai": "^2.27.0",
@@ -17,6 +18,7 @@
     "@mui/icons-material": "^9.4.0",
     "@mui/material": "^9.4.0",
     "@reduxjs/toolkit": "^2.12.0",
+    "@shiguredo/rnnoise-wasm": "^2025.1.5",
     "amqplib": "^2.0.1",
     "autoprefixer": "^10.4.21",
     "class-variance-authority": "^0.7.1",

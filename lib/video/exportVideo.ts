@@ -39,12 +39,17 @@ export async function preloadSceneImages(scenes: VideoScene[]) {
   return map;
 }
 
-/** Decode + mix every scene's narration audio into one AudioBuffer at the right offsets. */
-async function mixAudio(scenes: VideoScene[], starts: number[], totalSec: number): Promise<AudioBuffer | null> {
+/** Decode + clean (RNNoise) + mix every scene's narration into one AudioBuffer. */
+async function mixAudio(
+  scenes: VideoScene[],
+  starts: number[],
+  totalSec: number,
+  bgm?: { url: string; volume: number }
+): Promise<AudioBuffer | null> {
   const withAudio = scenes
     .map((s, i) => ({ url: s.audioUrl, offsetSec: starts[i] / FPS, durSec: s.durationInFrames / FPS }))
     .filter((x): x is { url: string; offsetSec: number; durSec: number } => Boolean(x.url));
-  if (!withAudio.length) return null;
+  if (!withAudio.length && !bgm?.url) return null;
 
   const sr = 44100;
   const off = new OfflineAudioContext(2, Math.max(1, Math.ceil(totalSec * sr)), sr);
@@ -52,7 +57,7 @@ async function mixAudio(scenes: VideoScene[], starts: number[], totalSec: number
     withAudio.map(async ({ url, offsetSec }) => {
       try {
         const buf = await fetch(url, { cache: 'reload' }).then((r) => r.arrayBuffer());
-        const audio = await off.decodeAudioData(buf);
+        const audio = await cleanAudioWeb(buf, off);
         const src = off.createBufferSource();
         src.buffer = audio;
         src.connect(off.destination);
@@ -62,7 +67,74 @@ async function mixAudio(scenes: VideoScene[], starts: number[], totalSec: number
       }
     })
   );
+
+  // Background music — looped for the video's length, faded in/out, under narration.
+  if (bgm?.url) {
+    try {
+      const buf = await fetch(bgm.url, { cache: 'reload' }).then((r) => r.arrayBuffer());
+      const track = await off.decodeAudioData(buf);
+      const src = off.createBufferSource();
+      src.buffer = track;
+      src.loop = true;
+      const g = off.createGain();
+      const v = Math.max(0, Math.min(1, bgm.volume));
+      g.gain.setValueAtTime(0, 0);
+      g.gain.linearRampToValueAtTime(v, 1); // fade in 1s
+      g.gain.setValueAtTime(v, Math.max(1, totalSec - 3));
+      g.gain.linearRampToValueAtTime(0, totalSec); // fade out 3s
+      src.connect(g).connect(off.destination);
+      src.start(0, 0, totalSec);
+    } catch {
+      // bgm unavailable — narration-only export
+    }
+  }
   return off.startRendering();
+}
+
+/**
+ * Browser-side audio cleanup matching the server pipeline (lib/audioClean.ts):
+ * decode → resample 48kHz mono + rumble cut → RNNoise + VAD gate → loudness
+ * normalize → trim leading silence. Falls back to the raw decode on error.
+ */
+async function cleanAudioWeb(buf: ArrayBuffer, ctx: BaseAudioContext): Promise<AudioBuffer> {
+  const decoded = await ctx.decodeAudioData(buf.slice(0));
+  try {
+    // 1. Resample to 48kHz mono + highpass via a 1-ch OfflineAudioContext
+    const prep = new OfflineAudioContext(1, decoded.duration * 48000 + 480, 48000);
+    const src = prep.createBufferSource();
+    src.buffer = decoded;
+    const hp = prep.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 80;
+    src.connect(hp).connect(prep.destination);
+    src.start(0);
+    const mono = await prep.startRendering();
+
+    // 2. RNNoise + VAD gate (removes noise, hiss, breaths)
+    const { denoisePcm } = await import('@/lib/rnnoise');
+    const pcm = Float32Array.from(mono.getChannelData(0));
+    const cleaned = await denoisePcm(pcm);
+
+    // 3. Loudness normalize to ~-16 LUFS-ish (RMS target on voice frames)
+    let sum = 0;
+    for (let i = 0; i < cleaned.length; i++) sum += cleaned[i] * cleaned[i];
+    const rms = Math.sqrt(sum / Math.max(1, cleaned.length));
+    const target = 0.158; // ≈ -16 dBFS RMS
+    if (rms > 0.0001) {
+      const g = Math.min(6, target / rms);
+      for (let i = 0; i < cleaned.length; i++) cleaned[i] = Math.max(-1, Math.min(1, cleaned[i] * g));
+    }
+
+    // 4. Trim leading silence (below -48dBFS)
+    let first = 0;
+    while (first < cleaned.length && Math.abs(cleaned[first]) < 0.004) first++;
+
+    const out = new AudioBuffer({ length: cleaned.length - first, sampleRate: 48000, numberOfChannels: 1 });
+    out.copyToChannel(cleaned.slice(first), 0);
+    return out;
+  } catch {
+    return decoded; // cleaning unavailable (wasm/network) — use raw audio
+  }
 }
 
 export async function renderVideoToBlob(
@@ -75,7 +147,7 @@ export async function renderVideoToBlob(
   const totalSec = durationInFrames / FPS;
 
   const images = await preloadSceneImages(props.scenes);
-  const audioBuffer = await mixAudio(props.scenes, computeTimeline(props.scenes).starts, totalSec);
+  const audioBuffer = await mixAudio(props.scenes, computeTimeline(props.scenes).starts, totalSec, props.bgm);
 
   const canvas = makeCanvas(FW, FH);
   const ctx = canvas.getContext('2d')!;

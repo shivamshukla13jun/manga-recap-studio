@@ -1,0 +1,10 @@
+import { Rnnoise } from '@shiguredo/rnnoise-wasm';
+const rn = await Rnnoise.load();
+console.log('frameSize:', rn.frameSize);
+const st = rn.createDenoiseState();
+const frame = new Float32Array(rn.frameSize);
+for (let i = 0; i < frame.length; i++) frame[i] = Math.sin(i * 0.1) * 8000;
+const vad = st.processFrame(frame);
+console.log('vad:', vad.toFixed(3), 'out[0]:', frame[0].toFixed(1));
+st.destroy();
+console.log('OK');

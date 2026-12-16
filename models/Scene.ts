@@ -19,6 +19,14 @@ export interface ISceneDoc extends Document {
     format: string;
     fileSize: number;
   };
+  /** Backup of the first un-cleaned audio — kept so cleanup can be undone. */
+  audioOriginal?: {
+    url: string;
+    objectKey: string;
+    duration: number;
+    format: string;
+    fileSize: number;
+  };
   effects?: string;
   visualEffect?: string;
   transition?: string;
@@ -59,6 +67,14 @@ const SceneSchema = new Schema<ISceneDoc>(
       objectKey: String,
       cloudinaryUrl: String, // legacy field from the Cloudinary era
       publicId: String,
+      duration: Number,
+      format: String,
+      fileSize: Number,
+    },
+    // Pre-cleanup backup of `audio` — first un-modified clip, kept in MinIO
+    audioOriginal: {
+      url: String,
+      objectKey: String,
       duration: Number,
       format: String,
       fileSize: Number,
@@ -105,6 +121,6 @@ const SceneSchema = new Schema<ISceneDoc>(
 );
 
 // A model cached by hot reload with an older schema would silently drop the newer fields
-if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange') || !mongoose.models.Scene.schema.path('seen'))) mongoose.deleteModel('Scene');
+if (mongoose.models.Scene && (!mongoose.models.Scene.schema.path('audio.url') || !mongoose.models.Scene.schema.path('audioOriginal.objectKey') || !mongoose.models.Scene.schema.path('camera.steps') || !(mongoose.models.Scene.schema.path('hideBoxes') as any)?.schema?.path('rows') || !mongoose.models.Scene.schema.path('sourceRange') || !mongoose.models.Scene.schema.path('seen'))) mongoose.deleteModel('Scene');
 
 export const Scene: Model<ISceneDoc> = mongoose.models.Scene || mongoose.model<ISceneDoc>('Scene', SceneSchema);

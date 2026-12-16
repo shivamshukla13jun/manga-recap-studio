@@ -65,11 +65,13 @@ interface Props {
   aspect: Aspect;
   showSubtitles: boolean;
   player: PreviewPlayer;
+  /** Background music — loops under the narration at `volume` (0-1). */
+  bgm?: { url: string; volume: number };
   style?: React.CSSProperties;
 }
 
 const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
-  { scenes, aspect, showSubtitles, player, style },
+  { scenes, aspect, showSubtitles, player, bgm, style },
   ref
 ) {
   const { width: FW, height: FH } = FRAME_SIZE[aspect];
@@ -144,10 +146,46 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
     }
   }, [scenes]);
 
+  /* Background music — one looping element synced to play/pause/seek */
+  const bgmRef = useRef<HTMLAudioElement | null>(null);
+  const bgmUrlRef = useRef<string>('');
+  useEffect(() => {
+    if (!bgm?.url) {
+      bgmRef.current?.pause();
+      bgmRef.current = null;
+      bgmUrlRef.current = '';
+      return;
+    }
+    if (bgmUrlRef.current !== bgm.url) {
+      bgmRef.current?.pause();
+      const el = new Audio(bgm.url);
+      el.loop = true;
+      el.preload = 'auto';
+      bgmRef.current = el;
+      bgmUrlRef.current = bgm.url;
+    }
+    if (bgmRef.current) bgmRef.current.volume = Math.max(0, Math.min(1, bgm.volume));
+  }, [bgm?.url, bgm?.volume]);
+
   /* Keep scene audio aligned with the playhead */
   const syncAudio = useCallback(
     (frame: number) => {
       const { scenes: sc } = propsRef.current;
+      const bg = bgmRef.current;
+      if (bg) {
+        const sec = frame / FPS;
+        const len = Number.isFinite(bg.duration) ? bg.duration : Infinity;
+        const t = len === Infinity ? sec : sec % len;
+        if (!player.playing) {
+          if (!bg.paused) bg.pause();
+          if (Math.abs(bg.currentTime - t) > 0.3) bg.currentTime = t;
+        } else if (bg.paused && bg.readyState >= 2) {
+          bg.currentTime = t;
+          bg.play().catch(() => {});
+        } else if (!bg.paused && Math.abs(bg.currentTime - t) > 0.7) {
+          bg.currentTime = t; // re-sync only on real scrubs
+        }
+      }
       const { starts: st } = computeTimeline(sc);
       const idx = sceneIndexAtFrame(sc, st, frame);
       sc.forEach((s, i) => {
@@ -232,6 +270,7 @@ const VideoPreview = forwardRef<HTMLDivElement, Props>(function VideoPreview(
     () => () => {
       cancelAnimationFrame(rafRef.current);
       audioRef.current.forEach((el) => el.pause());
+      bgmRef.current?.pause();
       blobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       blobUrlsRef.current = [];
     },
