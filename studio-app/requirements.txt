@@ -1,0 +1,22 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pywebview
+numpy
+opencv-python-headless
+pillow
+rapidocr-onnxruntime
+kokoro-onnx
+soundfile
+requests
+anthropic>=2.3.0
+edge-tts>=7.3.1
+vosk>=0.3.45
+coqui-tts
+torch==2.8.0
+torchaudio==2.8.0
+spacy[ja]
+# Optional, for the Chatterbox voice: its pinned packages fight the app's (numpy<2, older
+# torch/transformers), so it isn't in this list — install it by hand and keep the app's
+# versions afterwards:
+#   pip install chatterbox-tts "numpy>=2" "transformers>=5.27" "safetensors>=0.8"

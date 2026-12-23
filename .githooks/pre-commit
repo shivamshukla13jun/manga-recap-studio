@@ -1,0 +1,24 @@
+#!/bin/bash
+# Backstop for .gitignore: refuse the commit if anything staged is too big
+# or was force-added over an ignore rule. Bypass once with: git commit --no-verify
+
+LIMIT_KB=5120   # 5 MB
+
+blocked=""
+while IFS= read -r -d '' f; do
+    [ -f "$f" ] || continue
+    size_kb=$(( $(wc -c < "$f") / 1024 ))
+    if [ "$size_kb" -gt "$LIMIT_KB" ]; then
+        blocked="$blocked\n  ${size_kb} KB  $f  (over ${LIMIT_KB} KB limit)"
+    elif git check-ignore -q "$f"; then
+        blocked="$blocked\n  $f  (matches .gitignore — was force-added)"
+    fi
+done < <(git diff --cached --name-only -z --diff-filter=ACM)
+
+if [ -n "$blocked" ]; then
+    echo "Commit refused — staged files that must not go into the repo:" >&2
+    echo -e "$blocked" >&2
+    echo >&2
+    echo "Unstage them (git restore --staged <file>) or bypass with --no-verify." >&2
+    exit 1
+fi

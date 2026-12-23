@@ -1,0 +1,51 @@
+# what the app makes while it runs: your projects, settings, keys and downloads
+# (no leading / so these match in any folder, not just the repo root)
+data/
+models/
+magi/models/
+comics/
+backups/
+tmp/
+*.log
+__pycache__/
+*.pyc
+
+# python environments, wherever they get created
+.venv/
+env/
+
+# the magi tool's local install: its venv plus ~3 GB of HuggingFace downloads
+/magi/
+
+# model weights and other big binaries — re-downloaded on install, never committed
+*.onnx
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.gguf
+*.h5
+*.tflite
+*.pkl
+*.weights
+models--*/
+
+# archives and rendered media are too big for a source repo
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.mp3
+
+# generated test output
+onnx_out.png
+
+# packaging/build.ps1's output and download cache
+dist/
+build/
