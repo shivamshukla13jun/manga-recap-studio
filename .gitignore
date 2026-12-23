@@ -12,7 +12,6 @@ __pycache__/
 
 # python environments, wherever they get created
 .venv/
-env/
 
 # model weights and other big binaries — re-downloaded on install, never committed
 *.onnx
