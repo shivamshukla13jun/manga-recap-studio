@@ -35,22 +35,6 @@ if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
   .venv/bin/python -m pip install --force-reinstall --no-deps onnxruntime-gpu==1.31.0
 fi
 
-provider=$(.venv/bin/python -c 'import json, pathlib; print(json.loads(pathlib.Path("data/settings.json").read_text()).get("voice_provider", ""))' 2>/dev/null || true)
-if [ "$provider" = "kokoro_server" ]; then
-  echo "Voice is a Kokoro server (Settings -> Voice): the voice model isn't downloaded."
-else
-  mkdir -p models
-  base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
-  for f in kokoro-v1.0.onnx voices-v1.0.bin; do
-    if [ ! -f "models/$f" ]; then
-      echo "Downloading $f..."
-      .venv/bin/python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
-        "$base/$f" "models/$f.part"
-      mv "models/$f.part" "models/$f"
-    fi
-  done
-fi
-
 if ! command -v ffmpeg >/dev/null 2>&1; then
   echo "ffmpeg isn't installed; installing a bundled copy (it can't use the graphics card to encode). Your"
   echo "distribution's ffmpeg is better: sudo apt install ffmpeg (Ubuntu, Debian), or from RPM Fusion on Fedora."

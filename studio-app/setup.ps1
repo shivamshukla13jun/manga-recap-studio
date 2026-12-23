@@ -5,12 +5,20 @@ Set-Location $PSScriptRoot
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
     Write-Host "Creating Python environment..."
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        foreach ($v in "3.13", "3.12", "3.11") {  # the newest Python ONNX Runtime is built for
-            & py -$v -c "exit()" 2>$null
+        foreach ($v in "3.12", "3.11", "3.10") {  # what every package supports (rapidocr needs <3.13)
+            & py -$v -c "exit()" *>$null
             if ($LASTEXITCODE -eq 0) { & py -$v -m venv .venv; break }
         }
     }
-    if (-not (Test-Path ".venv\Scripts\python.exe")) { python -m venv .venv }
+    if (-not (Test-Path ".venv\Scripts\python.exe") -and (Get-Command python -ErrorAction SilentlyContinue)) {
+        python -c "import sys; sys.exit(not ((3, 10) <= sys.version_info[:2] < (3, 13)))" *>$null
+        if ($LASTEXITCODE -eq 0) { python -m venv .venv }
+    }
+    if (-not (Test-Path ".venv\Scripts\python.exe")) {
+        Write-Host "Recap Studio needs Python 3.10, 3.11 or 3.12. Install one from https://www.python.org/downloads/"
+        Write-Host "(tick 'Add python.exe to PATH'), then run this again."
+        exit 1
+    }
 }
 Write-Host "Installing packages..."
 & .venv\Scripts\python.exe -m pip install --upgrade pip
@@ -24,23 +32,6 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     & .venv\Scripts\python.exe -m pip uninstall -y onnxruntime
     & .venv\Scripts\python.exe -m pip install --force-reinstall --no-deps onnxruntime-gpu==1.31.0
 }
-
-$saved = @{}
-try { $saved = Get-Content "data\settings.json" -Raw | ConvertFrom-Json } catch {}
-if ($saved.voice_provider -eq "kokoro_server") {
-    Write-Host "Voice is a Kokoro server (Settings -> Voice): the voice model isn't downloaded."
-} else {
-    New-Item -ItemType Directory -Force models | Out-Null
-    $base = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-    foreach ($f in @("kokoro-v1.0.onnx", "voices-v1.0.bin")) {
-        if (-not (Test-Path "models\$f")) {
-            Write-Host "Downloading $f..."
-            Invoke-WebRequest "$base/$f" -OutFile "models\$f.part"
-            Move-Item "models\$f.part" "models\$f"
-        }
-    }
-}
-
 if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
     Write-Host "ffmpeg not on PATH; installing a bundled copy..."
     & .venv\Scripts\python.exe -m pip install imageio-ffmpeg

@@ -146,13 +146,14 @@ The [docs](docs/README.md) cover every feature in detail:
 
 ## Run from source
 
-With Python 3.10 or newer:
+With Python 3.10, 3.11 or 3.12 installed, double-click `setup.bat` (it runs `studio-app\setup.ps1` for you), or from a terminal:
 
 ```powershell
+cd studio-app
 powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
-Then double-click `run.bat`. Building the installer is covered in [Install, files and updates](docs/install.md#building-the-installer). On Linux, with Python 3.12 or newer: `./setup.sh`, then `./run.sh` ([Linux](docs/linux.md#running-from-source)).
+Then double-click `run.bat` to start the app. Building the installer is covered in [Install, files and updates](docs/install.md#building-the-installer). On Linux, with Python 3.12 or newer: `cd studio-app`, `./setup.sh`, then `./run.sh` ([Linux](docs/linux.md#running-from-source)).
 
 ## License and credits
 
