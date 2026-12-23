@@ -14,9 +14,6 @@ __pycache__/
 .venv/
 env/
 
-# the magi tool's local install: its venv plus ~3 GB of HuggingFace downloads
-/magi/
-
 # model weights and other big binaries — re-downloaded on install, never committed
 *.onnx
 *.bin
