@@ -27,7 +27,7 @@ An AppImage mounts itself with FUSE, which desktop distributions have. If yours 
 
 | | |
 |---|---|
-| Settings, API keys, logs, the voice model, add-ons | `~/.local/share/recap-studio` (or under `$XDG_DATA_HOME`) |
+| Settings, API keys, logs, add-ons | `~/.local/share/recap-studio` (or under `$XDG_DATA_HOME`) |
 | Projects | `Recap Studio` in your Documents folder (Settings → Projects folder moves them) |
 | The app | The AppImage, wherever you keep it |
 
@@ -99,7 +99,7 @@ With Python 3.12 or newer, and its `venv` module (`sudo apt install python3.12-v
 ./run.sh
 ```
 
-`setup.sh` makes the Python environment, installs the packages with Qt for the window, adds GPU support when there's an NVIDIA card, and downloads the voice model. Qt's window needs the X libraries most desktops have. On a minimal install: `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libnss3`.
+`setup.sh` makes the Python environment, installs the packages with Qt for the window, and adds GPU support when there's an NVIDIA card. Qt's window needs the X libraries most desktops have. On a minimal install: `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libnss3`.
 
 **Building the AppImages:** `packaging/linux/build.sh <version> lite` (or `full`) on Ubuntu 22.04, as GitHub Actions does for every release. The script's first lines say what it needs. `--server` builds the server's AppImage (RecapStudio-Cloud's), with no window and its own glibc (`packaging/linux/own_glibc.sh`), so it runs on any Linux of its architecture. The script builds for the machine it runs on: x86_64, or aarch64 (64-bit ARM) on an ARM machine.
 

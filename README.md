@@ -49,7 +49,7 @@ On Linux (Ubuntu 22.04, Debian 12, Fedora 36 or newer), make the AppImage execut
 
 **As a server** on a Linux machine you use from a browser (a NAS, a mini PC): [Recap Studio Server](https://github.com/iEatNoodlez/RecapStudio-Cloud) is the same app with no window, behind a login, installed as a service by one script, as a Docker image, or as a package for a QNAP NAS. It runs on 64-bit PCs and on 64-bit ARM (a Raspberry Pi 4 or 5).
 
-Everything it needs is included. The first start downloads the voice model (354 MB) and walks you through a short setup. After that, the app checks for updates when it starts and installs them with one click.
+Everything it needs is included. The first start walks you through a short setup (the default voice's model, about 1.5 GB, downloads inside the app on first use). After that, the app checks for updates when it starts and installs them with one click.
 
 ## Make a recap
 
@@ -107,7 +107,7 @@ Below it, **Series trailer** writes two or three spoiler-free trailer scripts (a
 | Translate | Translates a Korean, Chinese or Japanese comic into English, and can letter the English into the bubbles. | Your script writer |
 | Characters | Finds who's who and suggests their names, or takes the cast from AniList or Kitsu. | DeepGHS's detectors and CCIP, the WD tagger (optional download); AniList or Kitsu through the Find the series plugin |
 | Script | Writes the narration a chapter at a time, from the pictures and the text. | A local model (Ollama), Claude Code on your Claude plan, Antigravity on your Google AI plan, Grok on your Grok plan, or Claude, Gemini, OpenRouter, DeepSeek, Groq or Mistral with your own key |
-| Voice | Reads the narration aloud, or uses your own recording. | Kokoro on your PC, Microsoft Edge's voices, or ElevenLabs |
+| Voice | Reads the narration aloud, or uses your own recording. | Chatterbox or Coqui XTTS on your PC, Microsoft Edge's voices, or ElevenLabs |
 | Title | Suggests a clickbait title and draws a labelled thumbnail, which an image model can repaint. | Your script writer; Gemini or OpenRouter image models |
 | Video | Scrolls webtoons, pans and zooms other comics, crossfades, fills the frame edge-to-edge — cropped, or with the missing sides painted — adds your background music, writes subtitles, can draw CapCut-style captions and cuts Shorts. Panels too tall for the frame can be scrolled, cropped to a chosen part per panel, or cut into frame-high pieces shown one after another. A silent test render checks the look before the real one. | OpenCV and ffmpeg; LaMa for painted sides (optional download) |
 
@@ -115,15 +115,15 @@ Below it, **Series trailer** writes two or three spoiler-free trailer scripts (a
 
 ## Costs and privacy
 
-Everything runs on your PC unless you choose an online service. A local model with Ollama and the Kokoro voice cost nothing. Online script writers, voices and the thumbnail redraw use your own API key, which is stored only on your PC, and that service bills you; with Claude, a chapter costs about 1¢ to 40¢ depending on the model. Claude Code uses your Claude subscription instead of API credit.
+Everything runs on your PC unless you choose an online service. A local model with Ollama and a voice on your PC cost nothing. Online script writers, voices and the thumbnail redraw use your own API key, which is stored only on your PC, and that service bills you; with Claude, a chapter costs about 1¢ to 40¢ depending on the model. Claude Code uses your Claude subscription instead of API credit.
 
 ## Good to know
 
-- **Speed**: with an NVIDIA card, text reading and the voice run several times faster (GPU support, a 1.3 GB download, offered in setup). An NVIDIA, AMD or Intel card also speeds up video encoding.
+- **Speed**: with an NVIDIA card, text reading runs several times faster (GPU support, a 1.3 GB download, offered in setup). An NVIDIA, AMD or Intel card also speeds up video encoding.
 - **Space**: projects are saved in `Recap Studio` in your Documents folder, one folder each. A recap takes several GB.
 - **Your phone**: scan a QR code in Settings to check the recaps from a phone on the same Wi-Fi, and run again one that stopped. Only your home network can reach it.
 - **YouTube-safe**: for an age-restricted upload of an adult comic, this tones down sex scenes and covers nudity with black boxes. It can make mistakes, so check the video before you upload.
-- **Optional add-ons**: the bigger models (Magi's speaker detection, the anime look, the outpainter, the character and box finders) are downloaded on request, never shipped. Magi can also be installed outside the app — [tools/magi](tools/magi/README.md) or `python -m recap.magi install --dir D:\magi` — so it survives reinstalls and the app never deletes it.
+- **Optional add-ons**: the bigger models (Magi's speaker detection, the anime look, the outpainter, the character and box finders) are downloaded on request, never shipped. Magi can also be installed outside the app — [tools/magi](tools/magi/README.md)
 
 ## Documentation
 

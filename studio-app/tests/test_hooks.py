@@ -17,7 +17,7 @@ from helpers import App, check, data_folder, done, make_project
 
 
 def main():  # (the video is drawn in several processes: they import this file, and mustn't run it)
-    data = data_folder({"voice": "af_heart"})
+    data = data_folder({"edge_voice": "en-US-AndrewNeural"})
     LOGO = data / "logo.png"
     green = np.zeros((60, 60, 4), np.uint8)
     green[:, :, 1] = green[:, :, 3] = 255  # pure green (blue, green, red, alpha), opaque
@@ -34,7 +34,7 @@ def main():  # (the video is drawn in several processes: they import this file, 
     def setup(plugin):
         key = plugin.project_setting("mode", "")
         on = lambda s: s.get(key) == "on"
-        plugin.settings_filter(lambda s: {{"voice": "zz_test", "captions_listen": False}} if on(s) else None)
+        plugin.settings_filter(lambda s: {{"edge_voice": "zz_test", "captions_listen": False}} if on(s) else None)
         plugin.script_instructions(lambda s: "HOOK-SCRIPT: narrate in Testish." if on(s) else "")
         plugin.title_instructions(lambda s: "HOOK-TITLE" if on(s) else "")
         plugin.language("xx", "Testish", names="the Testish way")
@@ -55,7 +55,7 @@ def main():  # (the video is drawn in several processes: they import this file, 
     (broken / "__init__.py").write_text(textwrap.dedent('''
     def setup(plugin):
         plugin.project_setting("left_over", "x")
-        plugin.settings_filter(lambda s: {"voice": "should_not_happen"})
+        plugin.settings_filter(lambda s: {"edge_voice": "should_not_happen"})
         plugin.script_instructions(lambda s: "SHOULD-NOT-HAPPEN")
         plugin.language("zz", "Brokenish")
         plugin.step("left", "Should not be there", lambda job: None)
@@ -76,7 +76,7 @@ def main():  # (the video is drawn in several processes: they import this file, 
     # ---- a broken setup leaves nothing behind ----
     check("its setting taken back", "broken-hooks.left_over" not in store.DEFAULT_SETTINGS
           and "broken-hooks.left_over" not in store.NEW_PROJECT_KEYS)
-    check("its filter taken back", store.load(off)["settings"]["voice"] == "af_heart")
+    check("its filter taken back", store.load(off)["settings"]["edge_voice"] == "en-US-AndrewNeural")
     check("its instructions taken back", "SHOULD-NOT" not in script.system_prompt(store.load(off)["settings"], []))
     check("its language taken back", "zz" not in ocr.LANGUAGES and "zz" not in ocr.READERS)
     check("its step taken back", "broken-hooks.left" not in pipeline.STEP_LABELS and "broken-hooks.left" not in pipeline.EXTRA_STEPS)
@@ -86,18 +86,18 @@ def main():  # (the video is drawn in several processes: they import this file, 
     check("a plugin's project setting: a default, offered in New project", store.DEFAULT_SETTINGS.get(key) == ""
           and key in store.NEW_PROJECT_KEYS and key in app.get("/api/projects/new-settings").json())
     s = store.load(on)["settings"]
-    check("the filter changes that project's settings, app-wide ones too", s["voice"] == "zz_test" and s["captions_listen"] is False)
-    check("and no other project's", store.load(off)["settings"]["voice"] == "af_heart"
+    check("the filter changes that project's settings, app-wide ones too", s["edge_voice"] == "zz_test" and s["captions_listen"] is False)
+    check("and no other project's", store.load(off)["settings"]["edge_voice"] == "en-US-AndrewNeural"
           and "captions_listen" not in store.load(off)["settings"])
     store.update(on, lambda p: p.update(name="Hooks on"))
     saved = json.loads((store.project_dir(on) / "project.json").read_text(encoding="utf-8"))["settings"]
-    check("what it changes is never saved", "captions_listen" not in saved and "voice" not in saved and saved.get(key) == "on", saved)
+    check("what it changes is never saved", "captions_listen" not in saved and "edge_voice" not in saved and saved.get(key) == "on", saved)
     r = app.put(f"/api/projects/{off}/settings", json={key: "on", "not-a-setting": 1})
     check("Project settings saves a plugin's setting (and still drops unknown ones)", r.status_code == 200
-          and store.load(off)["settings"]["voice"] == "zz_test" and "not-a-setting" not in store.load(off)["settings"])
+          and store.load(off)["settings"]["edge_voice"] == "zz_test" and "not-a-setting" not in store.load(off)["settings"])
     app.put(f"/api/projects/{off}/settings", json={key: ""})
     r = app.post("/api/projects", json={"name": "Made on", "settings": {**app.get("/api/projects/new-settings").json(), key: "on"}})
-    check("New project keeps it", r.status_code == 200 and r.json()["settings"][key] == "on" and r.json()["settings"]["voice"] == "zz_test")
+    check("New project keeps it", r.status_code == 200 and r.json()["settings"][key] == "on" and r.json()["settings"]["edge_voice"] == "zz_test")
 
     # ---- the writers' instructions ----
     prompt = script.system_prompt(store.load(on)["settings"], [])

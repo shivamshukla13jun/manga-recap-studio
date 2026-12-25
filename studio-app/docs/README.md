@@ -10,7 +10,7 @@ The full guide, one page per topic. For a quick start, see the [main README](../
 | [Script writers and the prompt](script-writers.md) | The local model, Claude Code, Claude, OpenRouter, Gemini, DeepSeek, Groq and Mistral; the prompt; text reading; the MCP server for Claude Code |
 | [Korean, Chinese and Japanese comics](translation.md) | Reading raws, the Translate step, checking the translation, and the English in the pictures |
 | [Characters](characters.md) | Scanning for characters, suggested names, other looks, speaker detection with Magi |
-| [Voice](voice.md) | Kokoro, Microsoft Edge's voices, ElevenLabs, and your own voice-over |
+| [Voice](voice.md) | Chatterbox, Coqui XTTS, Microsoft Edge's voices, ElevenLabs, and your own voice-over |
 | [Video](video.md) | Rendering chapter by chapter, parts, YouTube chapters, size and style, webtoon scrolling, background music, captions in the video, Shorts, export for video editors |
 | [YouTube](youtube.md) | The suggested title and thumbnail, Redraw with AI, YouTube-safe videos |
 | [Your phone](phone.md) | Checking the recaps from a phone on the same Wi-Fi, running again what stopped, and what stays on the PC |

@@ -39,6 +39,8 @@
       <button id="scene-tall" class="chip" hidden title="Only the scenes with a picture too tall for the frame — pick the part each one shows (Tall panels in this stage's panel)">Tall panels</button>
       <button id="scene-frame" class="chip" hidden title="Only the scenes with a picture that isn't the frame's shape — click its picture and set the 16:9 part it shows">Not 16:9</button>
       <button id="scene-fitframe" class="chip" hidden title="Mark the biggest centered 16:9 part on every shown picture that isn't 16:9 — parts you drew yourself stay">Fit all to frame</button>
+      <button id="scene-blank" class="chip" hidden title="Scan the pieces for ones whose picture is (almost) empty — gutter slivers and flat gaps the cut left behind — and list their scenes to delete them">Empty pieces</button>
+      <button id="scene-delblank" class="chip" hidden title="Delete every empty piece the scan found — gone for good (detect the chapter's panels again to get one back)">Delete all</button>
       <button id="scene-pending" class="chip" hidden title="The next scene you marked as pending — click to go to it">Pending</button>
     </div>
     <ol id="scene-list" class="scene-list" aria-label="Scenes"></ol>
@@ -137,6 +139,7 @@
               <button id="get-chapters" class="ghost">Get chapters from a site…</button>
               <button id="import-folder" class="ghost">Import a folder…</button>
               <button id="new-chapters" class="ghost" hidden title="Look for chapters of this series the project doesn't have yet, at the site it came from">Check for new chapters</button>
+              <button id="chapters-del" class="ghost danger" hidden title="Remove the ticked chapters, their panels, voice lines and rendered pieces — the source files are not touched">Remove ticked</button>
             </div>
           </div>
           <div id="chapters" class="chapters"></div>
@@ -459,6 +462,16 @@
           <label class="check"><input data-key="frame_expand" type="checkbox" id="p-frame-expand"> Paint the missing sides: every picture is extended to the frame's shape by LaMa instead of cropped — fills the frame on its own (needs the outpainter: Settings → Video)</label>
           <label>Fill the missing sides with
             <select data-key="expand_fill"><option value="lama">The outpainter invents them (LaMa — new art from the edges)</option><option value="blur">The picture's own colours, stretched and blurred — always matches the art, no model needed</option></select></label>
+          <label>Sides behind a fitted picture
+            <select data-key="backdrop_style" id="backdrop-style"><option value="blur">A zoomed blur of the picture</option><option value="sharp">The picture itself, zoomed sharp</option><option value="video">A video file</option></select></label>
+          <label>Backdrop brightness <input data-key="backdrop_alpha" type="number" step="0.05" min="0.05" max="1"></label>
+          <div class="effect-row" id="backdrop-row" hidden>
+            <input type="file" id="backdrop-file" accept="video/*" hidden>
+            <button type="button" id="backdrop-pick" class="ghost small">Choose the video…</button>
+            <button type="button" id="backdrop-clear" class="ghost small" hidden>Remove it</button>
+            <span id="backdrop-name" class="hint"></span>
+          </div>
+          <span class="hint">When a picture doesn't fill the frame, its sides show its own zoomed blur — or a video that loops behind it (a wallpaper, an ambient clip). Brightness dims either one the same way.</span>
           <span class="hint">The text is found by the same reader as Read text and painted over where it sits on a plain background, as in speech bubbles and caption boxes. Text drawn over the artwork (sound effects, signs) and bubbles with busy surroundings are left. The first video made this way reads every picture again (about as long as Read text); the cleaned pictures are then kept in the project's textless folder and reused.</span>
           <label>Anime look
             <select data-key="anime_style" id="anime-select"><option value="">Off</option><option value="enhance">Clean up the art (manhwa/manga, keeps the drawing)</option><option value="enhance_small">Clean up only the pictures smaller than the frame</option><option value="face_paint_512_v2">Face paint v2</option><option value="face_paint_512_v1">Face paint v1</option><option value="paprika">Paprika</option><option value="celeba_distill">Celeb distill</option></select></label>
@@ -680,23 +693,16 @@
       <fieldset id="voice-box">
         <legend>Voice</legend>
         <label>Voice service
-          <select data-key="voice_provider"><option value="kokoro">Kokoro, on this computer (free)</option><option value="kokoro_server">Kokoro, on a server you run (free)</option><option value="edge">Microsoft Edge voices (online, free)</option><option value="elevenlabs">ElevenLabs (online, paid)</option><option value="coqui_xtts">Coqui XTTS, on this computer (free, cloned voice)</option><option value="chatterbox">Chatterbox, on this computer (free, natural cloned voice)</option></select></label>
-        <div class="voice-kokoro">
-          <label>Voice <select data-key="voice" id="voice-select"></select></label>
-        </div>
-        <div class="voice-server">
-          <label>Server address <input data-key="kokoro_url"></label>
-          <span class="hint">A Kokoro-FastAPI server you start and keep running — the kokoro-fastapi image in Docker, say. It has the same voices as Kokoro on this computer; the voice model here isn't needed for it.</span>
+          <select data-key="voice_provider"><option value="chatterbox">Chatterbox, on this computer (free, natural cloned voice)</option><option value="coqui_xtts">Coqui XTTS, on this computer (free, cloned voice)</option><option value="edge">Microsoft Edge voices (online, free)</option><option value="elevenlabs">ElevenLabs (online, paid)</option></select></label>
+        <div class="voice-chatterbox">
+          <label>Voice <select data-key="chatterbox_voice" id="chatterbox-voice-select"></select></label>
+          <label>Language <input data-key="chatterbox_language" placeholder="hi"></label>
+          <span class="hint">A newer, more natural reader than XTTS: "(built-in voice)" reads in Chatterbox's own voice, or it clones a sample file kept in data\xtts\voices like XTTS does (23 languages). The model (about 1.5 GB) downloads the first time a line is voiced and stays loaded while the app runs.</span>
         </div>
         <div class="voice-coqui">
           <label>Voice <select data-key="coqui_voice" id="coqui-voice-select"></select></label>
-          <label>Language <input data-key="coqui_language" placeholder="en"></label>
-          <span class="hint">Clones the voice in a sample file kept in data\xtts\voices (wav, mp3, flac or ogg), so the narration can be read in any voice and 17 languages. XTTS-v2 (about 1.8 GB) downloads the first time a line is voiced and stays loaded while the app runs; the Kokoro voice model isn't needed for it.</span>
-        </div>
-        <div class="voice-chatterbox">
-          <label>Voice <select data-key="chatterbox_voice" id="chatterbox-voice-select"></select></label>
-          <label>Language <input data-key="chatterbox_language" placeholder="en"></label>
-          <span class="hint">A newer, more natural reader than XTTS: "(built-in voice)" reads in Chatterbox's own voice, or it clones a sample file kept in data\xtts\voices like XTTS does (23 languages). The model (about 1.5 GB) downloads the first time a line is voiced and stays loaded while the app runs; the Kokoro voice model isn't needed for it.</span>
+          <label>Language <input data-key="coqui_language" placeholder="hi"></label>
+          <span class="hint">Clones the voice in a sample file kept in data\xtts\voices (wav, mp3, flac or ogg), so the narration can be read in any voice and 17 languages. XTTS-v2 (about 1.8 GB) downloads the first time a line is voiced and stays loaded while the app runs.</span>
         </div>
         <div class="voice-edge">
           <label>Voice <select data-key="edge_voice" id="edge-voice-select"></select></label>
@@ -720,7 +726,7 @@
             <span class="hint">Stored only on this PC (data\elevenlabs_key.txt). Get one at elevenlabs.io (Profile → API keys). Billed per character to your ElevenLabs plan: a chapter's narration is typically about 5,000 characters.</span>
           </div>
         </div>
-        <label>Write the narration in <input data-key="narration_language" placeholder="English"></label>
+        <label>Write the narration in <input data-key="narration_language" placeholder="Hindi"></label>
         <label>Speed <input data-key="speed" type="number" step="0.05" min="0.5" max="2"></label>
         <div class="key-row"><button id="voice-sample" type="button" class="ghost small">▶ Play a sample</button></div>
         <span id="voice-note" class="hint"></span>
@@ -754,7 +760,7 @@
         </details>
         <details class="details-adv">
           <summary>Performance</summary>
-        <label class="check"><input data-key="use_gpu" type="checkbox"> Use the NVIDIA GPU for text reading and voice</label>
+        <label class="check"><input data-key="use_gpu" type="checkbox"> Use the NVIDIA GPU for text reading</label>
         <label>Work on this many panels / lines at once
           <select data-key="parallel_workers"><option value="0">Automatic</option><option value="1">1 (one at a time)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
         <span class="hint" id="gpu-status"></span>
@@ -922,7 +928,6 @@
           <span class="hint">Magi v2 guesses who says each line while text is read, matching people to the pictures you add to your characters (the Characters stage, once Magi is installed). The script writer is told these are guesses: in testing Magi named the right speaker about 6 times in 10.</span>
           <div id="magi-off" class="magi-part">
             <span class="hint" id="magi-license"></span>
-            <span class="hint">Or install it outside the app, as its own project — it survives reinstalls and the app never deletes it: <code>tools\magi\install.bat</code>, or <code>python -m recap.magi install --dir D:\magi</code> run from source.</span>
             <label class="check"><input id="magi-accept" type="checkbox"> I'll use Magi only for personal, non-commercial purposes</label>
             <button type="button" id="magi-install" disabled>Download</button>
           </div>

@@ -1,4 +1,4 @@
-"""NVIDIA GPU support for the ONNX models (voice and text reading).
+"""NVIDIA GPU support for the ONNX models (text reading and the other add-ons).
 
 Works with either ONNX Runtime build: with the CPU-only build, or when CUDA can't
 be loaded, everything simply runs on the CPU.

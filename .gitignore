@@ -2,14 +2,14 @@
 # (no leading / so these match in any folder, not just the repo root)
 data/
 models/
-magi/models/
+magi/
 comics/
 backups/
 tmp/
 *.log
 __pycache__/
 *.pyc
-
+.tmp-refframes
 # python environments, wherever they get created
 .venv/
 

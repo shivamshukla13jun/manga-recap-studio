@@ -271,7 +271,7 @@ A project's recap narrated in Spanish, Latin American or from Spain, whatever la
 - **Choosing it:** New project → **Language of the recap** (under the comic's own language), or later the settings panel's Plugins section. New projects start from the last project's choice, as they do for the kind of comic.
 - **What changes, for that project only:**
   - **The narration:** the script writer is told to write every line in Spanish, natural and spoken, keeping the characters' names as the character list spells them.
-  - **The voice:** Kokoro speaks with its Spanish voice (Dora, or Alex for a male English voice); Microsoft Edge's with the region's (Dalia or Jorge for Latin America, Elvira or Álvaro for Spain); ElevenLabs keeps your voice and uses its multilingual model. Settings → Recaps in Spanish can fix the voice as female or male. Your app-wide voice doesn't change, for other projects.
+  - **The voice:** the local voices read Spanish with the language set in Settings → Voice (Chatterbox and XTTS speak it among their languages); Microsoft Edge's with the region's (Dalia or Jorge for Latin America, Elvira or Álvaro for Spain); ElevenLabs keeps your voice and uses its multilingual model. Settings → Recaps in Spanish can fix the voice as female or male. Your app-wide voice doesn't change, for other projects.
   - **The subtitles and the captions** come from the narration, so they're in Spanish. The captions' words are timed by the voice's pauses, since the speech recognizer only knows English.
   - **The suggested YouTube title** and the thumbnail's words are in Spanish ("| Resumen de manga").
 - **Good to know:** YouTube-safe's check of the narration's wording only reads English, so read a Spanish script yourself before an age-restricted upload.

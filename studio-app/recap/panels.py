@@ -63,6 +63,20 @@ def _border_bg(gray: np.ndarray) -> float:
     return float(np.median(edge))
 
 
+def is_blank(gray: np.ndarray) -> bool:
+    """A piece is (almost) empty — one flat colour with nothing drawn in it: a gutter sliver, a page
+    edge, a gap the cut left behind."""
+    if max(gray.shape) > 192:
+        s = 192 / max(gray.shape)
+        gray = cv2.resize(gray, (max(1, round(gray.shape[1] * s)), max(1, round(gray.shape[0] * s))),
+                          interpolation=cv2.INTER_AREA)
+    flat = float(np.mean(np.abs(gray.astype(np.int16) - _border_bg(gray)) < BG_DIFF))
+    if flat < 0.96:
+        return False
+    drawn = float(cv2.Canny(gray, 40, 120).mean())  # letters and linework make marks; a flat gap ~none
+    return drawn < 1.0
+
+
 def _trim(gray, x, y, w, h, bg):
     """Shrink a box to drop flat background margins."""
     sub = gray[y:y + h, x:x + w]

@@ -58,4 +58,30 @@ r = app.post(f"/api/projects/{pid}/scan/add-named", json={"items": [
 nurse = next((c for c in r.json()["characters"] if c["name"] == "the Nurse"), None)
 check("Add all suggested takes a role name with the mark", nurse is not None and nurse.get("unnamed") is True, nurse)
 
+# ---- only the ticked pictures of a group go to the character ----
+def groups_with_pictures(p):
+    p["scan"]["groups"] = [
+        {"id": g, "status": "open", "size": 9, "pieces": 2, "chapters": ["Chapter 1"], "traits": [], "snapshots": [
+            {"file": f"scan/{g}_{k}.jpg", "piece": p["panels"][0]["id"], "box": [10 * k, 0, 100 + 10 * k, 100]}
+            for k in range(6)]} for g in ("p1", "p2", "p3", "p4")]
+
+
+app.store.update(pid, groups_with_pictures)
+
+
+def pictures(r, name):
+    return len(next(c for c in r.json()["characters"] if c["name"] == name)["pictures"])
+
+
+add = f"/api/projects/{pid}/scan/groups/%s/add"
+r = app.post(add % "p1", json={"name": "Ticked", "pictures": ["scan/p1_1.jpg", "scan/p1_5.jpg"]})
+check("the two ticked pictures are added", pictures(r, "Ticked") == 2, r.text[:200])
+r = app.post(add % "p2", json={"name": "None", "pictures": []})
+check("none ticked: added without a picture", pictures(r, "None") == 0, r.text[:200])
+r = app.post(add % "p3", json={"name": "Phone"})
+check("a page that doesn't ask (the phone's): the best four", pictures(r, "Phone") == 4, r.text[:200])
+r = app.post(f"/api/projects/{pid}/scan/add-named", json={"items": [
+    {"group": "p4", "name": "Ticked", "pictures": ["scan/p4_0.jpg"]}]})
+check("Add all suggested adds the ticked ones", pictures(r, "Ticked") == 3, r.text[:200])
+
 done()

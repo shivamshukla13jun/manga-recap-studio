@@ -23,7 +23,7 @@ from . import outpaint
 from .panels import imread
 from .video import PAN_OVERFLOW
 
-VERSION = 1  # bump when the cutting changes, so copies are made again
+VERSION = 2  # bump when the cutting changes, so copies are made again
 OVERLAP = 0.08   # how much neighbouring slices share, so nothing is lost at the cut
 POS = {"top": 0.0, "middle": 0.5, "bottom": 1.0}
 
@@ -64,8 +64,9 @@ def tall(h: int, w: int, W: int, H: int, expand: bool) -> bool:
 
 
 def _window(w: int, W: int, H: int) -> int:
-    """The tallest window that still shows whole in the frame — Clip's pan threshold, floored."""
-    return max(1, int(w * PAN_OVERFLOW * H / W))
+    """A frame-high slice shaped like a recap shot: a little taller than wide, so it
+    fills the frame's height and about half its width (the rest is the blurred sides)."""
+    return max(1, int(w * 1.25))
 
 
 def _choice(settings, name: str) -> tuple:
@@ -187,10 +188,10 @@ def attach(items: list, project_dir: Path, size: tuple, settings: dict, compute:
                 lefts = _spread(w, win_w)
                 jobs = [(folder / _copy_name(src, W, H, f"s{k}of{len(lefts)}"), (x, 0, x + win_w, h))
                         for k, x in enumerate(lefts)]
-            elif h >= w:
+            elif picked and h >= w:
                 jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), b)
                         for k, b in enumerate([(0, 0, w, (h + 1) // 2), (0, h // 2, w, h)])]
-            else:
+            elif picked:
                 jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), b)
                         for k, b in enumerate([(0, 0, (w + 1) // 2, h), (w // 2, 0, w, h)])]
             todo[src] = jobs

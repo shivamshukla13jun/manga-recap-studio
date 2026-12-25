@@ -9,7 +9,7 @@ estimate and the speed learned from the same run always match up.
 import json
 import threading
 
-from . import bubbles, gpu, scenes, store, video
+from . import bubbles, gpu, scenes, store, tts, video
 
 SPEEDS_FILE = store.DATA_ROOT / "speeds.json"
 _lock = threading.Lock()
@@ -25,8 +25,8 @@ DEFAULTS = {
     "scan:cpu": 0.5,
     "script:api": 45.0,   # per chapter, an online writer (Claude Opus averaged 45 s)
     "script:ollama": 4.0,  # per scene, a local model
-    "audio:gpu": 0.33,    # per narration line, 2 workers on the GPU
-    "audio:cpu": 2.1,
+    "audio:chatterbox": 2.1,  # per narration line, one at a time on the CPU (a guess until it has run)
+    "audio:coqui_xtts": 2.1,  # the same
     "audio:edge": 0.3,    # per line, 4 at a time over the internet (Microsoft Edge's voices: 8 lines in 1.9-2.4 s)
     "audio:elevenlabs": 1.2,  # a guess (2 at a time); replaced by this computer's own once it has run
     "editors:resolve": 0.045,  # per scene, its pictures saved for DaVinci Resolve (186 scenes at 1080p in 7.6 s)
@@ -71,9 +71,9 @@ def key(step: str, settings: dict) -> str:
     """Which measured speed applies to this step with these settings."""
     if step == "panels" and settings.get("layout", "auto") != "pages" and bubbles.installed():
         return "panels:bubbles"
-    if step == "audio" and settings.get("voice_provider", "kokoro") != "kokoro":
-        return f"audio:{settings['voice_provider']}"  # an online voice: the computer's device doesn't matter
-    if step in ("ocr", "scan", "audio"):
+    if step == "audio":
+        return f"audio:{tts.provider_of(settings)}"  # the voice service, not the computer's device
+    if step in ("ocr", "scan"):
         return f"{step}:{_device(settings)}"
     if step == "characters":  # its scan (the names request isn't counted)
         return f"scan:{_device(settings)}"

@@ -3,13 +3,13 @@
 An installed copy (unins000.exe next to the app; the app's own folder may be read-only, as in Program Files)
 uses Windows' places for each kind of file:
   %APPDATA%\\Recap Studio        DATA: settings, API keys, logs, the running app's address (app.json)
-  %LOCALAPPDATA%\\Recap Studio   LOCAL: the voice model and the add-ons, gigabytes kept out of roaming profiles
+  %LOCALAPPDATA%\\Recap Studio   LOCAL: the add-ons, gigabytes kept out of roaming profiles
   Documents\\Recap Studio        projects, one folder each, named after the project (Settings → Projects folder
                                 moves them anywhere)
 On Linux, an installed copy is the AppImage (INSTALLED inside it; its own folder is read-only), with the XDG places:
-  ~/.local/share/recap-studio   DATA, the voice model and the add-ons ($XDG_DATA_HOME)
+  ~/.local/share/recap-studio   DATA and the add-ons ($XDG_DATA_HOME)
   ~/Documents/Recap Studio      projects (the XDG Documents folder, as xdg-user-dir finds it)
-A portable copy, or one run from source, keeps everything next to itself: data, models, and data\\projects.
+A portable copy, or one run from source, keeps everything next to itself: data and data\\projects.
 RECAP_DATA puts the data, add-ons and projects in that folder instead (testing)."""
 import ctypes
 import os
@@ -71,17 +71,17 @@ def documents() -> Path:
 
 if os.environ.get("RECAP_DATA"):
     DATA = Path(os.environ["RECAP_DATA"])
-    ADDONS, MODELS, DEFAULT_PROJECTS = DATA / "addons", APP / "models", DATA / "projects"
+    ADDONS, DEFAULT_PROJECTS = DATA / "addons", DATA / "projects"
 elif INSTALLED and not WINDOWS:
     DATA = _xdg("XDG_DATA_HOME", ".local/share") / "recap-studio"
-    ADDONS, MODELS, DEFAULT_PROJECTS = DATA / "addons", DATA / "models", documents() / NAME
+    ADDONS, DEFAULT_PROJECTS = DATA / "addons", documents() / NAME
 elif INSTALLED:
     DATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / NAME
     LOCAL = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / NAME
-    ADDONS, MODELS, DEFAULT_PROJECTS = LOCAL / "addons", LOCAL / "models", documents() / NAME
+    ADDONS, DEFAULT_PROJECTS = LOCAL / "addons", documents() / NAME
 else:
     DATA = APP / "data"
-    ADDONS, MODELS, DEFAULT_PROJECTS = DATA / "addons", APP / "models", DATA / "projects"
+    ADDONS, DEFAULT_PROJECTS = DATA / "addons", DATA / "projects"
 
 
 def synced(folder: Path) -> str | None:

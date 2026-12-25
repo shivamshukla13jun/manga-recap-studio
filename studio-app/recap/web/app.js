@@ -648,38 +648,32 @@ async function loadEnv() {
   $("#env").replaceChildren(
     ollama ? line(!env.ollama_error, `Ollama: ${env.ollama_models.length} model(s)`, "Ollama: not reachable")
       : el("div", {}, `Writer: ${globals ? writerLabel() : "…"}`),
-    globals && globals.voice_provider === "kokoro_server"
-      ? line(env.kokoro_server && env.kokoro_server.reachable,
-          `Voice: server (${plural(env.kokoro_server ? env.kokoro_server.voices.length : 0, "voice")})`,
-          "Voice: the server isn't answering (Settings → Voice)")
-      : globals && globals.voice_provider === "coqui_xtts"
+    globals && globals.voice_provider === "coqui_xtts"
       ? line(env.coqui_xtts && env.coqui_xtts.reachable,
           `Voice: XTTS (${plural(env.coqui_xtts ? env.coqui_xtts.voices.length : 0, "voice")})`,
           "Voice: XTTS isn't installed (Settings → Voice)")
-      : globals && globals.voice_provider === "chatterbox"
+      : (globals && globals.voice_provider || "chatterbox") === "chatterbox"
       ? line(env.chatterbox && env.chatterbox.reachable && env.chatterbox.model,
           `Voice: Chatterbox (${plural(env.chatterbox ? env.chatterbox.voices.length : 0, "voice")})`,
           env.chatterbox && env.chatterbox.reachable
             ? "Voice: Chatterbox's model isn't downloaded (run setup again)"
             : "Voice: Chatterbox isn't installed (Settings → Voice)")
-      : line(env.tts_ready, `Voice: ${env.voices.length} voices`, "Voice model missing (Settings → Run setup again)"),
+      : el("div", {}, `Voice: ${{ edge: "Microsoft Edge", elevenlabs: "ElevenLabs" }[globals && globals.voice_provider] || "…"}`),
     line(env.ffmpeg, "ffmpeg: found", "ffmpeg: missing"),
     line(env.gpu.available, `GPU: ${globals && !globals.use_gpu ? "available (turned off)" : "on"}`,
-      addon.installed ? "GPU: restart to use GPU support" : env.gpu.card ? "GPU: text and voice on the CPU (CPU build)"
+      addon.installed ? "GPU: restart to use GPU support" : env.gpu.card ? "GPU: text on the CPU (CPU build)"
         : "GPU: not available (using CPU)"),
   );
   // the rail's foot: who writes and who reads (the mockup's one line)
   const voice = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "an ElevenLabs voice",
-    coqui_xtts: `your XTTS voice`, chatterbox: `a Chatterbox voice` }[globals && globals.voice_provider]
-    || `the ${globals ? voiceName(globals.voice, true) : "…"} voice`;
+    coqui_xtts: "your XTTS voice" }[globals && globals.voice_provider] || "a Chatterbox voice";
   $("#rail-line").textContent = globals ? `${writerLabel()} writes · ${voice}` : "";
-  const used = [env.gpu.ocr && `text reading on ${env.gpu.ocr}`, env.gpu.voice && `voice on ${env.gpu.voice}`].filter(Boolean);
   $("#gpu-status").textContent = env.gpu.available
-    ? `An NVIDIA GPU is available.${used.length ? ` Currently: ${used.join(", ")}.` : ""}`
-    : env.gpu.card ? `Your ${env.gpu.card} encodes the videos, but text reading and the voice run on the CPU: this copy ` +
-      "carries the CPU build of ONNX Runtime, the engine they run on." +
+    ? `An NVIDIA GPU is available.${env.gpu.ocr ? ` Currently: text reading on ${env.gpu.ocr}.` : ""}`
+    : env.gpu.card ? `Your ${env.gpu.card} encodes the videos, but text reading runs on the CPU: this copy ` +
+      "carries the CPU build of ONNX Runtime, the engine it runs on." +
       (addon.installed ? " GPU support is downloaded: close Recap Studio and open it again to use it."
-        : addon.offered ? " GPU support (below) runs them on the card." : "")
+        : addon.offered ? " GPU support (below) runs it on the card." : "")
     : "No usable NVIDIA GPU was found, so everything runs on the CPU.";
   renderGpuSettings(addon);
   const v = env.video, procs = (n) => `${n} process${n > 1 ? "es" : ""}`;
@@ -701,11 +695,6 @@ function fillSelects() {
       ...models.map((m) => el("option", { value: m }, m)));
     sel.value = models.includes(s.ollama_model) ? s.ollama_model : "";
   }
-  const server = s.voice_provider === "kokoro_server";
-  const serverVoices = voiceLists.kokoro_server || [];
-  const voices = server ? (serverVoices.length ? serverVoices : [s.voice])
-                        : (env.voices.length ? env.voices : [s.voice]);
-  fillVoiceSelect($("#voice-select"), voices.map((v) => [v, voiceName(v)]), s.voice, "Loading voices…", voiceGroup.kokoro);
   $("#claude-model-select").replaceChildren(...env.claude.models.map((m) => el("option", { value: m.id }, m.name)));
   $("#claude-model-select").value = s.claude_model;
   const model = env.claude.models.find((m) => m.id === s.claude_model);
@@ -745,9 +734,42 @@ function renderSettings() {
   $("#tall-crop-row").hidden = (current.settings.tall_mode || "pan") !== "crop";
   $("#focus-select").querySelector("option[value=subject]").disabled = !focusInstalled;
   $("#typeset-row").hidden = $("#typeset-hint").hidden = !isRaw(current.settings);
+  renderBackdrop();
   renderMusic();
   renderCaptionsBox();
 }
+
+// ---- the video behind the panels instead of the blurred sides (video.backdrop_file) ----
+
+async function renderBackdrop() {
+  const on = current.settings.backdrop_style === "video";
+  $("#backdrop-row").hidden = !on;
+  if (!on) return;
+  const clear = $("#backdrop-clear"), name = $("#backdrop-name");
+  try {
+    const r = await api(`/api/projects/${current.id}/backdrop`);
+    name.textContent = r.file ? `Now: ${r.file}` : "No video chosen yet.";
+    clear.hidden = !r.file;
+  } catch (e) { name.textContent = e.message; clear.hidden = true; }
+}
+$("#backdrop-pick").addEventListener("click", () => $("#backdrop-file").click());
+$("#backdrop-file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  const fd = new FormData();
+  fd.append("file", f, f.name);
+  $("#backdrop-name").textContent = `Adding ${f.name}…`;
+  try {
+    await api(`/api/projects/${current.id}/backdrop`, { method: "POST", body: fd });
+  } catch (err) { notify(err.message); }
+  renderBackdrop();
+});
+$("#backdrop-clear").addEventListener("click", async () => {
+  try { await api(`/api/projects/${current.id}/backdrop`, { method: "DELETE" }); }
+  catch (e) { notify(e.message); }
+  renderBackdrop();
+});
 
 // ---- captions in the video and Shorts (captions.py, video.make_shorts) ----
 
@@ -841,28 +863,20 @@ const autoFit = (p) => p.enabled && autoRect((current.settings.tall_picks || {})
 // a part kept whole while the painter fills its sides to the frame's shape (outpaint.py): file -> [l,t,r,b]
 const expandPick = (file) => (current.settings.expand_picks || {})[file];
 
-async function saveTallPick(file, v) {
-  const picks = { ...(current.settings.tall_picks || {}) };
-  if (v === "auto") delete picks[file]; else picks[file] = v;
-  const xp = { ...(current.settings.expand_picks || {}) };  // one pick per picture
-  delete xp[file];
+// Only this picture's pick is sent: the page's own list of them all can be behind the project's (another tab, a job)
+let pickSaves = 0;  // poll() drops the settings of an answer that a pick was saved during
+async function savePick(file, pick) {
+  const id = current.id;
   try {
-    const p = await api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { tall_picks: picks, expand_picks: xp } });
+    const p = await api(`/api/projects/${id}/picks`, { method: "PUT", json: { file, ...pick } });
+    pickSaves++;
+    if (!current || current.id !== id) return;
     current.settings = p.settings;
     loadEstimate();
   } catch (e) { notify(e.message); }
 }
-
-async function saveExpandPick(file, rect) {  // rect: [l,t,r,b] fractions of the picture, or null to clear
-  const xp = { ...(current.settings.expand_picks || {}) };
-  const tp = { ...(current.settings.tall_picks || {}) };  // one pick per picture
-  if (rect == null) delete xp[file]; else { xp[file] = rect; delete tp[file]; }
-  try {
-    const p = await api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { expand_picks: xp, tall_picks: tp } });
-    current.settings = p.settings;
-    loadEstimate();
-  } catch (e) { notify(e.message); }
-}
+const saveTallPick = (file, v) => savePick(file, { tall: v });
+const saveExpandPick = (file, rect) => savePick(file, { expand: rect });  // rect: [l,t,r,b] fractions of the picture
 
 // a piece's pick made already (not "auto"): the Tall panels filter leaves it out — it's decided
 const decidedTall = (file) => { const s = current.settings; const v = (s.tall_picks || {})[file]; return (v != null && v !== "auto") || file in (s.expand_picks || {}); };
@@ -1056,7 +1070,7 @@ async function renderGpuSettings(st = null) {
   try { st = st && "state" in st ? st : await api("/api/addons/gpu"); } catch { return; }
   const busy = st.state === "installing", here = st.installed || st.active;
   $("#gpu-box").hidden = !st.offered;
-  $("#gpu-about").textContent = "The GPU build of ONNX Runtime, the engine text reading and the voice run on, with NVIDIA's " +
+  $("#gpu-about").textContent = "The GPU build of ONNX Runtime, the engine text reading runs on, with NVIDIA's " +
     `CUDA and cuDNN libraries: a ${gpuGB(st)} GB download from PyPI (checked against its SHA-256s) into ${st.folder}, ` +
     `${st.unpacked_gb} GB once unpacked, not part of the app. It's used from the next start.`;
   $("#gpu-driver").hidden = !st.driver_old || here;
@@ -1541,7 +1555,9 @@ $("#review-add-all").addEventListener("click", async () => {
   for (const it of items) by.set(it.name.trim(), [...(by.get(it.name.trim()) || []), it.group.slice(1)]);
   const list = [...by].map(([name, ids]) => `${name} (group${ids.length > 1 ? "s" : ""} ${ids.join(", ")})`).join("; ");
   if (!await ask(`Add ${plural(items.length, "group")} as named?`, `${list}. A name already on the list adds the group ` +
-    "to that character. Cards without a name, and groups the writer called extras, are left here.", { ok: "Add all" })) return;
+    "to that character. Only the pictures you ticked are added" +
+    `${items.some((it) => !it.pictures.length) ? ` (${plural(items.filter((it) => !it.pictures.length).length, "group")} here ` +
+      "with none ticked: added without a picture)" : ""}. Cards without a name, and groups the writer called extras, are left here.`, { ok: "Add all" })) return;
   try {
     const p = await api(`/api/projects/${current.id}/scan/add-named`, { method: "POST", json: { items } });
     current.scan = p.scan;
@@ -1552,6 +1568,8 @@ $("#review-add-all").addEventListener("click", async () => {
   } catch (e) { notify(e.message); }
 });
 
+let reviewPics = new Set();  // the scan pictures ticked (their files): only these go to the character
+let reviewDoneOpen = false;  // the Done list, opened from its strip of small pictures
 let reviewFields = new Map();  // group id -> what its card says now (for Add all suggested)
 
 function renderReview() {
@@ -1573,17 +1591,25 @@ function renderReview() {
   $("#review-list").replaceChildren(...(shown.length ? shown.map((g) => reviewCard(g, groups))
     : [el("p", { class: "muted" }, open.length ? "Only small groups are left." : "Nothing left to review.")]));
   const done = groups.filter((g) => g.status !== "open");
-  $("#review-done").replaceChildren(...(done.length ? [el("span", { class: "field-head" }, "Done"), ...done.map((g) =>
-    el("div", { class: "done-row" },
+  const doneText = (g) => `Group ${g.id.slice(1)}: ${g.status === "added" ? `added to ${whoLabel(g.character, g.look)}`
+    : g.why === "credits" ? "set aside: seen mostly on the scan group's pages (left out of the video)" : "ignored"}`;
+  const doneList = el("details", { class: "done-list" },
+    el("summary", { title: "Show or hide the groups already added or ignored" }, el("b", {}, `Done · ${done.length}`),
+      el("span", { class: "done-strip" }, ...done.filter((g) => g.snapshots.length).map((g) =>
+        el("img", { src: fileUrl(g.snapshots[0].file), loading: "lazy", title: doneText(g), class: g.status === "added" ? "" : "ignored" })))),
+    ...done.map((g) => el("div", { class: "done-row" },
       g.snapshots.length ? el("img", { src: fileUrl(g.snapshots[0].file) }) : null,
-      `Group ${g.id.slice(1)}: ${g.status === "added" ? `added to ${whoLabel(g.character, g.look)}`
-        : g.why === "credits" ? "set aside: seen mostly on the scan group's pages (left out of the video)" : "ignored"}`,
+      doneText(g),
       el("button", { type: "button", class: "ghost small", title: "Back to the list above (a character it was added to stays)",
-        onclick: () => reviewAct(g, "reopen") }, "Reopen")))] : []));
+        onclick: () => reviewAct(g, "reopen") }, "Reopen"))));
+  doneList.open = reviewDoneOpen;
+  doneList.addEventListener("toggle", () => { reviewDoneOpen = doneList.open; });
+  $("#review-done").replaceChildren(...(done.length ? [doneList] : []));
 }
 
 function reviewCard(g, groups) {
   const sug = g.suggestion;  // the writer's suggestion (Suggest names), if asked
+  const picked = () => g.snapshots.map((s) => s.file).filter((f) => reviewPics.has(f));
   const chips = (g.traits || []).map((t) => ({ ...t, on: true }));
   const name = el("input", { placeholder: "Name (of the character, or of the look)" });
   const aliases = el("input", { class: "aliases", placeholder: "Other names, comma separated (spellings, nicknames, fake names)" });
@@ -1661,7 +1687,7 @@ function reviewCard(g, groups) {
   reviewFields.set(g.id, () => {
     const chosen = name.value.trim() || (unnamedBox.checked ? roleOf(aliases.value) : "");
     return { group: g.id, size: g.size, suggested: !!sug, extra: !!(sug && sug.extra), name: chosen, gender: gender.value,
-      aliases: unnamedBox.checked ? otherNames(chosen) : aliases.value, description: desc.value, unnamed: unnamedBox.checked };
+      aliases: unnamedBox.checked ? otherNames(chosen) : aliases.value, description: desc.value, unnamed: unnamedBox.checked, pictures: picked() };
   });
   const add = el("button", { type: "button", class: "primary", onclick: () => {
     if (!name.value.trim() && unnamedBox.checked) name.value = roleOf(aliases.value);
@@ -1669,8 +1695,28 @@ function reviewCard(g, groups) {
     reviewAct(g, "add", { name: name.value, gender: gender.value, description: desc.value,
       aliases: unnamedBox.checked ? otherNames(name.value) : aliases.value, unnamed: unnamedBox.checked });
   } }, "Add as new character");
+  const ticks = [], picNote = el("span", { class: "muted" });
+  const allPics = el("button", { type: "button", class: "link", onclick: () => {
+    const on = picked().length < g.snapshots.length;
+    g.snapshots.forEach((s, i) => { ticks[i].checked = on; reviewPics[on ? "add" : "delete"](s.file); });
+    showPicked();
+  } });
+  const showPicked = () => {
+    const n = picked().length;
+    picNote.textContent = n ? `${n} of ${g.snapshots.length} ticked` : "Tick the good pictures to add";
+    allPics.textContent = n < g.snapshots.length ? "Tick all" : "Untick all";
+    ticks.forEach((t) => t.parentElement.classList.toggle("on", t.checked));
+  };
+  const snaps = el("div", { class: "snaps" }, ...g.snapshots.map((s, i) => {
+    ticks[i] = el("input", { type: "checkbox", title: "Add this picture to the character",
+      onchange: (e) => { reviewPics[e.target.checked ? "add" : "delete"](s.file); showPicked(); } });
+    ticks[i].checked = reviewPics.has(s.file);
+    return el("span", { class: "snap" }, el("img", { src: fileUrl(s.file), loading: "lazy", title: "See it large",
+      onclick: () => lightbox(fileUrl(s.file)) }), ticks[i]);
+  }), g.snapshots.length ? el("div", { class: "snap-note" }, picNote, allPics) : null);
+  showPicked();
   return el("div", { class: "review-card" },
-    el("div", { class: "snaps" }, ...g.snapshots.map((s) => el("img", { src: fileUrl(s.file), loading: "lazy", onclick: () => lightbox(fileUrl(s.file)) }))),
+    snaps,
     el("div", { class: "review-body" },
     el("div", { class: "review-meta" }, el("b", {}, `Group ${g.id.slice(1)}`),
       ` · ${plural(g.size, "appearance")} in ${plural(g.pieces, "panel")} · ${g.chapters.join(", ")}`, ...hints),
@@ -1695,6 +1741,7 @@ function reviewCard(g, groups) {
 }
 
 async function reviewAct(g, action, body = {}) {
+  if (action === "add") body = { ...body, pictures: g.snapshots.map((s) => s.file).filter((f) => reviewPics.has(f)) };
   try {
     const p = await api(`/api/projects/${current.id}/scan/groups/${g.id}/${action}`, { method: "POST", json: body });
     current.scan = p.scan;
@@ -1838,11 +1885,7 @@ document.querySelectorAll("#global-dialog [data-key]").forEach((input) => {
     globals = await api("/api/settings", { method: "PUT", json: { [input.dataset.key]: readInput(input) } });
     if (current) Object.assign(current.settings, Object.fromEntries(Object.entries(globals)
       .filter(([k]) => input.closest("#global-video-settings") || !GLOBAL_VIDEO_KEYS.has(k))));
-    if (["ollama_url", "use_gpu"].includes(input.dataset.key)) await loadEnv();
-    if (["kokoro_url", "voice_provider"].includes(input.dataset.key)) {
-      delete voiceLists.kokoro_server;  // another server, or another service: its voices are fetched again
-      await loadEnv();
-    }
+    if (["ollama_url", "use_gpu", "voice_provider"].includes(input.dataset.key)) await loadEnv();
     if (input.closest("#sources-box")) await renderSourceSettings();
     renderGlobal();
   });
@@ -2334,10 +2377,10 @@ $("#redraw-remove-key").addEventListener("click", async () => {
   renderRedraw();
 });
 
-// ---- voice: Kokoro on this computer, or Microsoft Edge's / ElevenLabs' online voices ----
+// ---- voice: Chatterbox or XTTS on this computer, or Microsoft Edge's / ElevenLabs' online voices ----
 // Like the writers' keys, the ElevenLabs key never comes back to the page.
 
-const voiceLists = {};  // "edge" -> [{id, name, locale, gender}]; "kokoro_server", "coqui_xtts" -> [names]; "elevenlabs" -> {voices, models}
+const voiceLists = {};  // "edge" -> [{id, name, locale, gender}]; "coqui_xtts", "chatterbox" -> [names]; "elevenlabs" -> {voices, models}
 
 async function loadVoiceList(kind) {
   if (voiceLists[`${kind}:loading`]) return;
@@ -2357,7 +2400,6 @@ async function loadVoiceList(kind) {
 // Voice lists grouped by language ("Hindi", "American English", …) under optgroup headings. langOf maps a
 // voice id to its group; without it the list stays flat.
 const voiceGroup = {
-  kokoro: (id) => VOICE_LANGS[(id || "")[0]] || "Other",
   edge: (id) => {
     try { return new Intl.DisplayNames("en", { type: "language" }).of(id.split("-")[0]) || id; }
     catch { return id.split("-")[0] || id; }
@@ -2385,19 +2427,12 @@ function fillVoiceSelect(sel, options, value, empty, langOf = null) {
 
 function renderVoice(message = null, ok = null) {
   if (!globals || !env) return;
-  const p = globals.voice_provider || "kokoro";
-  $("#global-dialog .voice-kokoro").hidden = p !== "kokoro" && p !== "kokoro_server";
-  $("#global-dialog .voice-server").hidden = p !== "kokoro_server";
+  const p = globals.voice_provider || "chatterbox";
   $("#global-dialog .voice-edge").hidden = p !== "edge";
   $("#global-dialog .voice-eleven").hidden = p !== "elevenlabs";
   $("#global-dialog .voice-coqui").hidden = p !== "coqui_xtts";
   $("#global-dialog .voice-chatterbox").hidden = p !== "chatterbox";
   if (!message) $("#voice-note").textContent = p === "elevenlabs" ? "ElevenLabs takes speeds from 0.7 to 1.2." : "";
-  if (p === "kokoro_server") {
-    if (!voiceLists.kokoro_server) loadVoiceList("kokoro_server");
-    fillVoiceSelect($("#voice-select"), (voiceLists.kokoro_server || []).map((v) => [v, voiceName(v)]),
-      globals.voice, "Loading voices…", voiceGroup.kokoro);
-  }
   if (p === "edge") {
     if (!voiceLists.edge) loadVoiceList("edge");
     fillVoiceSelect($("#edge-voice-select"), (voiceLists.edge || []).map((v) => [v.id, `${v.name} (${v.locale}, ${v.gender.toLowerCase()})`]),
@@ -2432,10 +2467,9 @@ function renderVoice(message = null, ok = null) {
 }
 
 $("#voice-sample").addEventListener("click", async () => {
-  const b = $("#voice-sample"), p = globals.voice_provider || "kokoro";
-  const voice = { kokoro: globals.voice, kokoro_server: globals.voice, edge: globals.edge_voice,
-    elevenlabs: globals.elevenlabs_voice, coqui_xtts: globals.coqui_voice,
-    chatterbox: globals.chatterbox_voice }[p];
+  const b = $("#voice-sample"), p = globals.voice_provider || "chatterbox";
+  const voice = { edge: globals.edge_voice, elevenlabs: globals.elevenlabs_voice,
+    coqui_xtts: globals.coqui_voice, chatterbox: globals.chatterbox_voice }[p];
   b.disabled = true;
   b.textContent = "Making a sample…";
   try {
@@ -3450,6 +3484,10 @@ function renderChapters() {
   $("#new-chapters").textContent = fresh ? `${plural(fresh, "new chapter")}…` : "Check for new chapters";
   $("#new-chapters").classList.toggle("fresh", !!fresh);
   const busy = current.job && ACTIVE.includes(current.job.status);
+  const del = $("#chapters-del"), ticked = chosenIds().length;
+  del.hidden = !ticked;
+  del.textContent = `Remove ticked · ${ticked}`;
+  del.disabled = busy;
   if (!editingIn(box)) {
     const stats = chapterStats();
     // the head's tick box ticks every chapter, or none
@@ -3612,6 +3650,21 @@ async function deleteChapter(c) {
   saveChapterSelection();
   openProject(current.id);
 }
+
+$("#chapters-del").addEventListener("click", async () => {
+  const ids = chosenIds();
+  if (!ids.length) return;
+  const names = current.chapters.filter((c) => ids.includes(c.id)).map((c) => c.name).join(", ");
+  if (!await ask(`Remove ${plural(ids.length, "chapter")}?`, `${names}: the chapters and their panels, ` +
+    "voice lines and rendered pieces are removed from this project. The source folders are not touched.",
+    { ok: "Remove chapters", danger: true })) return;
+  try {
+    await api(`/api/projects/${current.id}/chapters/delete`, { method: "POST", json: { ids } });
+  } catch (e) { return notify(e.message); }
+  for (const id of ids) selectedCh.delete(id);
+  saveChapterSelection();
+  openProject(current.id);
+});
 
 // ---- time estimates ------------------------------------------------------------
 // From the server: the work each step would do in the chapters in scope, times how fast this
@@ -3824,8 +3877,10 @@ function poll() {
     // (and when it pauses or resumes: Check wording works while Voice waits for it)
     const changed = job.step !== lastStep || job.status !== lastStatus;
     if (finished || changed || streaming) {
+      const saves = pickSaves;
       const p = await fetchProject(id);  // null: nothing in the project has changed since this page got it
       if (!current || current.id !== id) return;
+      if (p && saves !== pickSaves) p.settings = current.settings;  // (read before a crop just saved)
       if (p) current = p; else current.job = job;
       if (p || finished || changed) render(); else renderJob();
       if (job.status === "paused" && lastStatus !== "paused" && waitingForCharacters()) openReview();
@@ -4263,11 +4318,29 @@ $("#yt-open-folder").addEventListener("click", () => api(`/api/projects/${curren
 
 // ---- panels ----------------------------------------------------------------
 
+// Leaving a piece out, or putting it back, can move its scene's line to another piece (scenes.place_lines)
+async function freshPanels() {
+  const id = current.id, p = await fetchProject(id, { fresh: true });
+  if (current && current.id === id) current.panels = p.panels;
+}
+
 async function editPanel(id, changes) {
   const updated = await api(`/api/projects/${current.id}/panels/${id}`, { method: "PATCH", json: changes });
-  const i = current.panels.findIndex((p) => p.id === id);
+  const i = current.panels.findIndex((p) => p.id === updated.id);  // (a scene's line can be on another piece of it)
   current.panels[i] = updated;
+  if ("enabled" in changes) await freshPanels();
   return updated;
+}
+
+// "The pictures say" edited in place: the saved lines go back over the pieces that already had text —
+// one line each, the last piece keeping whatever remains — so every piece keeps its own words.
+async function saveSayText(g, value) {
+  const holders = g.filter((p) => p.text);
+  const lines = value.split("\n");
+  for (let i = 0; i < holders.length; i++) {
+    const t = i === holders.length - 1 ? lines.slice(i).join("\n") : (lines[i] || "");
+    if (t !== (holders[i].text || "")) await editPanel(holders[i].id, { text: t });
+  }
 }
 
 // After you put back or leave out a piece: the same picture at the start or end of other chapters (the scan
@@ -4287,19 +4360,46 @@ async function followCopies(pieces, enabled) {
     [{ value: "one", label: "Just this one" }, { value: "all", label: enabled ? "Use them too" : "Leave them out too", primary: true }],
     { cancel: false });
   // what you chose for these pieces themselves is remembered too, as for a piece found as the group's page
-  const r = await api(`/api/projects/${current.id}/panels/choose`, { method: "POST",
+  await api(`/api/projects/${current.id}/panels/choose`, { method: "POST",
     json: { ids: go === "all" ? [...pieces.map((p) => p.id), ...todo] : pieces.map((p) => p.id), enabled } });
-  for (const u of r.panels) current.panels[current.panels.findIndex((p) => p.id === u.id)] = u;
+  await freshPanels();
   return go === "all";
 }
 
-// The scene a piece would join into: its head (the previous scene's) and the piece's own head panel
+// Deleting pieces, for good: their records, pictures and voices — one piece, a whole scene's, or the
+// Empty pieces scan's. extra: what dies with them, in the confirm.
+async function deletePieces(ids, title, extra = "") {
+  ids = ids.filter((id) => current.panels.some((p) => p.id === id));
+  if (!ids.length) return;
+  const msg = `${plural(ids.length, "piece")} removed from the project for good${extra} — ` +
+    "detecting the chapter's panels again is the only way back.";
+  if (!await ask(title, msg, { ok: "Delete", danger: true })) return;
+  // where to stay once it's gone: the open scene's first surviving piece becomes its head (as the
+  // server unmakes it); the whole scene gone, the one below — else above — in its chapter opens
+  const dead = new Set(ids);
+  const groups = displayGroups(current.panels.filter((p) => inScope(p.chapter)));
+  const open = groups.find((g) => g[0].id === sceneSel) || groups.find((g) => g.some((p) => dead.has(p.id)));
+  if (open && dead.has(open[0].id)) {
+    const rest = open.filter((p) => !dead.has(p.id));
+    if (rest.length) sceneSel = rest[0].id;
+    else {
+      const i = groups.indexOf(open);
+      const next = groups.slice(i + 1).find((g) => g[0].chapter === open[0].chapter)
+        || [...groups.slice(0, i)].reverse().find((g) => g[0].chapter === open[0].chapter);
+      sceneSel = next ? next[0].id : null;
+    }
+  }
+  try { await api(`/api/projects/${current.id}/panels/delete`, { method: "POST", json: { ids } }); }
+  catch (e) { return notify(e.message); }
+  blankIds = null;
+  openProject(current.id);
+}
+
+// The lines of the scene a piece would join into (the one above, used in the video) and of the piece's own scene
 function joinPair(panelId) {
-  const enabled = current.panels.filter((p) => p.enabled);
-  const i = enabled.findIndex((p) => p.id === panelId);
-  const piece = i >= 0 ? enabled[i] : null;
-  const head = piece && enabled.slice(0, i).reverse().find((x) => !x.joined && x.chapter === piece.chapter);
-  return { head, piece };
+  const groups = displayGroups(current.panels), i = groups.findIndex((g) => g.some((p) => p.id === panelId));
+  const above = groups.slice(0, i).reverse().find((g) => g[0].chapter === groups[i][0].chapter && g.some((p) => p.enabled));
+  return { head: above && sceneLine(above), piece: sceneLine(groups[i]) };
 }
 
 async function setJoined(panelId, joined) {
@@ -4355,14 +4455,14 @@ function displayGroups(panels) {
 }
 
 // The piece a scene's line lives on (mirrors scenes.line_of): a piece still in the video that has one,
-// else any that has one — a left-out head keeps its line, which plays over the scene's shown pieces.
+// else any that has one, else the first in the video.
 function sceneLine(g) {
   const has = (p) => (p.narration || "").trim() || p.audio;
-  return g.find((p) => p.enabled && has(p)) || g.find(has) || g[0];
+  return g.find((p) => p.enabled && has(p)) || g.find(has) || g.find((p) => p.enabled) || g[0];
 }
 
 function sceneCard(g, n, firstInChapter, nextScene) {
-  const head = g[0];
+  const head = g[0], said = sceneLine(g);  // said: the piece with the scene's line and voice
   const on = g.some((p) => p.enabled);
   // a scene used in the video with some of its pieces left out (the scan group's notice after the last lines, say)
   const left = on ? g.filter((p) => !p.enabled) : [];
@@ -4415,6 +4515,8 @@ function sceneCard(g, n, firstInChapter, nextScene) {
       el("span", { class: "tall-mark", title: `This picture isn't ${frameLabel()} — click the picture and draw the ${frameLabel()} part it keeps` },
         `not ${frameLabel()}`)) : null;
     if (!left.includes(p)) return pieces.append(el("div", { class: "piece-on" }, shown, tallCtl,
+      sceneFix === "blank" && blankIds && blankIds.has(p.id)
+        ? el("span", { class: "piece-tag" }, "empty") : null,
       el("button", { type: "button", class: "piece-rot small", title: "Turn this piece a quarter-turn — the video shows it turned too",
         onclick: () => rotatePiece(p) }, "⟳"),
       el("button", { type: "button", class: "piece-rot ccw small", title: "Turn it back a quarter-turn",
@@ -4438,6 +4540,9 @@ function sceneCard(g, n, firstInChapter, nextScene) {
       el("button", { type: "button", class: "piece-out small", title: "Leave this piece out of the video (the rest of this scene is used)",
         onclick: async () => { await editPanel(p.id, { enabled: false }); renderPanels(); await followCopies([p], false); renderPanels(); } },
         "Leave out"),
+      el("button", { type: "button", class: "piece-del small", title: "Delete this piece for good — picture, record and voice",
+        onclick: () => deletePieces([p.id], "Delete this piece?",
+          (p.narration || "").trim() || p.audio ? " — its narration and voice go too" : "") }, "Delete"),
       p.merges?.length ? el("button", { type: "button", class: "split unmerge",
         title: `Undo the last merge into this picture — ${plural(p.merges.length, "merge")} can be undone`,
         onclick: async () => {
@@ -4449,7 +4554,10 @@ function sceneCard(g, n, firstInChapter, nextScene) {
       el("span", { class: "piece-tag" }, p.credits ? "left out: credits" : "left out"),
       el("button", { type: "button", class: "piece-use small", title: "Use this piece in the video too",
         onclick: async () => { await editPanel(p.id, { enabled: true }); renderPanels(); await followCopies([p], true); renderPanels(); } },
-      "Use it")));
+      "Use it"),
+      el("button", { type: "button", class: "piece-del small", title: "Delete this piece for good — picture, record and voice",
+        onclick: () => deletePieces([p.id], "Delete this piece?",
+          (p.narration || "").trim() || p.audio ? " — its narration and voice go too" : "") }, "Delete")));
   });
   if (g.length > 4) pieces.classList.add("tall");  // (a scene of many pieces scrolls inside its card)
   pieces.append(el("span", { class: "muted pieces-note" }, "Click a piece to see it large" +
@@ -4472,7 +4580,7 @@ function sceneCard(g, n, firstInChapter, nextScene) {
   }), " In the video");
   const isCredits = g.some((p) => p.credits) && !on;
   const flag = sceneFlag(g);
-  const words = (head.narration || "").trim().split(/\s+/).filter(Boolean).length;
+  const words = (said.narration || "").trim().split(/\s+/).filter(Boolean).length;
   const headRow = el("div", { class: "scene-head" }, title,
     isCredits ? el("span", { class: "credits", title: "Left out automatically: one of the scan group's pages at the start or end of the chapter. Tick In the video to keep it." }, "left out: credits") : null,
     flag ? el("span", { class: "word-tag", title: `The wording check flagged this line: ${flag.why}, "${flag.word}". ` +
@@ -4491,44 +4599,53 @@ function sceneCard(g, n, firstInChapter, nextScene) {
     el("button", { class: "ghost", disabled: busy, title: "Your script writer writes this scene's narration again, then it's voiced",
       onclick: async () => {
         if (await ask(`Rewrite scene ${n + 1}?`, "Its narration is written again by your script writer, then voiced. The rest of the chapter stays as it is.", { ok: "Rewrite" })) runSteps(["script", "audio"], [head.id]);
-      } }, "Rewrite this scene"));
+      } }, "Rewrite this scene"),
+    el("button", { class: "ghost", disabled: busy, title: "Delete every piece of this scene for good — pictures, records and voices",
+      onclick: () => deletePieces(g.map((p) => p.id), `Delete scene ${n + 1} for good?`,
+        g.some((p) => (p.narration || "").trim() || p.audio) ? " — its narration and voice go too" : "") },
+      "Delete scene"));
   // the narration, its counts and who wrote it; the voice
   const narration = el("textarea", { rows: 5, placeholder: "Narration (empty = no voice for this scene)", "aria-label": "Narration" });
-  narration.value = head.narration || "";
-  narration.addEventListener("change", async () => { await editPanel(head.id, { narration: narration.value }); });
+  narration.value = said.narration || "";
+  narration.addEventListener("change", async () => { await editPanel(said.id, { narration: narration.value }); });
   const by = chapter && chapter.narrator ? ` · Written by ${chapter.narrator.startsWith("local model (fallback)") ? "a local model (fallback)" : chapter.narrator}` : "";
   const line = el("div", { class: "scene-line muted" }, words
-    ? `${plural(words, "word")} · about ${head.duration ? Math.round(head.duration) : Math.round(words / 2.6)} s spoken${by}`
-    : head.script_done ? `No narration${by}` : "Not written yet");
+    ? `${plural(words, "word")} · about ${said.duration ? Math.round(said.duration) : Math.round(words / 2.6)} s spoken${by}`
+    : said.script_done ? `No narration${by}` : "Not written yet");
   // the note under a pending scene: what needs doing when you come back (writing one marks it pending)
   const pendNote = head.pending ? el("input", { class: "pend-note", type: "text", maxlength: 200,
     placeholder: "What needs doing here?", "aria-label": "Pending note", value: head.note || "",
     onchange: async (e) => { await editPanel(head.id, { note: e.target.value }); } }) : null;
   const voiceWho = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "your ElevenLabs voice",
-    coqui_xtts: "your XTTS voice", chatterbox: "a Chatterbox voice" }[globals && globals.voice_provider]
-    || `the ${globals ? voiceName(globals.voice, true) : "…"} voice`;
+    coqui_xtts: "your XTTS voice" }[globals && globals.voice_provider] || "a Chatterbox voice";
   const voiceRow = el("div", { class: "scene-voice" },
-    head.audio ? playButton(fileUrl(`audio/${head.audio}`, head.audio_rev), head.duration) : null,
-    el("button", { class: head.audio ? "ghost" : "primary", disabled: !words || busy, title: "Voice this scene's narration",
-      onclick: () => runSteps(["audio"], [head.id]) }, head.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
+    said.audio ? playButton(fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
+    el("button", { class: said.audio ? "ghost" : "primary", disabled: !words || busy, title: "Voice this scene's narration",
+      onclick: () => runSteps(["audio"], [said.id]) }, said.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
     chapter ? el("button", { class: "ghost", title: "Use your own recording of the whole chapter instead", onclick: () => openVoiceover(chapter) }, "Record it yourself") : null,
-    head.audio && head.audio_source === "recording" ? el("span", {
-      class: head.voice_match < 0.6 ? "rec warn" : "rec",
+    said.audio && said.audio_source === "recording" ? el("span", {
+      class: said.voice_match < 0.6 ? "rec warn" : "rec",
       title: "From your recording: the share of this line's words the speech recognizer heard in it" },
-    `🎙 ${Math.round((head.voice_match || 0) * 100)}%`) : null,
+    `🎙 ${Math.round((said.voice_match || 0) * 100)}%`) : null,
     el("span", { class: "muted" }, `${voiceWho}${globals && globals.speed && Number(globals.speed) !== 1 ? ` · ${globals.speed}×` : ""}`));
   // what the pictures say: the text read from them, by speaker when Magi guessed who, with a raw comic's translation
   const text = g.map((p) => p.text).filter(Boolean).join("\n");
   const guesses = g.flatMap((p) => p.speakers || []);
   const tr = isRaw(current.settings) && g.some((p) => (p.bubbles || []).length) ? translationBox(g) : null;
   const sayText = guesses.length ? guesses.map((s) => `${s.who}: ${s.text}`).join("\n") : text;
+  const sayBox = text && !guesses.length ? el("textarea", { class: "say-text", rows: Math.min(8, text.split("\n").length),
+    title: "What the text reader read — fix its mistakes here; the script writer is sent this", "aria-label": "What the pictures say" }) : null;
+  if (sayBox) {
+    sayBox.value = text;
+    sayBox.addEventListener("change", async () => { await saveSayText(g, sayBox.value); });
+  }
   const say = text || guesses.length || tr ? el("div", { class: "pictures-say" },
     el("div", { class: "say-head" }, "The pictures say",
       sayText ? el("button", { class: "ghost small say-copy",
         title: "Copy what the pictures say, to paste into the narration",
         onclick: (e) => copyField(e.currentTarget, sayText) }, "Copy") : null),
     guesses.length ? el("div", { class: "say-grid" }, ...guesses.flatMap((s) => [el("span", { class: "muted" }, s.who), el("span", {}, s.text)]))
-      : text ? el("div", { class: "say-text" }, text) : null,
+      : sayBox,
     tr,
     el("div", { class: "muted say-note" }, guesses.length ? "Who says what, as Magi's speaker detection guesses it (often wrong)."
       : isRaw(current.settings) ? `The ${LANGUAGES[current.settings.language]}, read by the text reader and translated by your script writer` +
@@ -4554,7 +4671,7 @@ function renderSceneInspector(open, groups, flagged, numberOf) {
   box.hidden = tab !== "script";
   if (!open) return box.replaceChildren();
   const head = open[0], chapter = current.chapters.find((x) => x.id === head.chapter);
-  const text = head.narration || "";
+  const text = sceneLine(open).narration || "";
   const named = current.characters.filter((c) => c.id && c.name.trim());
   const inIt = named.filter((c) => [c.name, ...String(c.aliases || "").split(",")].map((x) => x.trim()).filter(Boolean).some((nm) => text.includes(nm)));
   const section = (title, ...kids) => el("section", { class: "si-section" }, el("h3", {}, title), ...kids);
@@ -4877,7 +4994,18 @@ function lightbox(src, panelId = null) {
     box = null; rect.hidden = true; preview.hidden = true;
   } }, "Use this part");
   const lockFit = el("input", { type: "checkbox", title: `Keep the drawn part the frame's ${frameLabel()} shape` });
-  lockFit.checked = notFit;  // a not-16:9 picture most likely wants the frame-shaped part marked
+  // off by default: the part you draw is the shape you draw — tick it to keep the frame's shape
+  const undoErase = el("button", { class: "ghost", hidden: true,
+    title: "Bring the picture back as it was before the erase", onclick: async () => {
+      try {
+        const u = await api(`/api/projects/${current.id}/panels/${panelId}/picture/restore`, { method: "POST", json: {} });
+        const i = current.panels.findIndex((x) => x.id === u.id);
+        if (i >= 0) current.panels[i] = u;
+        img.src = fileUrl(`panels/${panel.file}`, Date.now());
+        undoErase.hidden = true;
+        cropStatus.textContent = "The erase is undone — the picture is back as it was.";
+      } catch (e) { cropStatus.textContent = e.message; }
+    } }, "Undo the erase");
   const cropBar = el("div", { class: "crop-bar", hidden: true },
     el("span", {}, "Drag over a part of this picture to keep — Add part marks it, then draw the next; the scene shows them in order."),
     preview,
@@ -4921,6 +5049,20 @@ function lightbox(src, panelId = null) {
       drawParts(); refreshUse();
       cropStatus.textContent = `${plural(parts.length, "part")} marked — they play in this order.`;
     } }, "Add part"),
+    el("button", { class: "ghost", title: "Paint the text inside the part you drew out of the picture — a bubble is left " +
+      "clean and empty, everything outside the part untouched. The picture it had is kept: the piece's Put the old picture back undoes it", onclick: async () => {
+      if (!box) { cropStatus.textContent = "Drag over the bubble or caption first."; return; }
+      const w = img.clientWidth, h = img.clientHeight;
+      try {
+        await api(`/api/projects/${current.id}/panels/${panelId}/erase`, { method: "POST",
+          json: { boxes: [[box[0] / w, box[1] / h, box[2] / w, box[3] / h]] } });
+        box = null; rect.hidden = true; preview.hidden = true;
+        img.src = fileUrl(`panels/${panel.file}`, Date.now());  // the view shows the erased picture now
+        undoErase.hidden = false;
+        cropStatus.textContent = "Text erased — draw the next box, Undo the erase, or close.";
+      } catch (e) { cropStatus.textContent = e.message; }
+    } }, "Erase the text"),
+    undoErase,
     useBtn,
     el("button", { class: "ghost", onclick: async () => {
       await saveTallPick(panel.file, "split");
@@ -4981,26 +5123,27 @@ function lightbox(src, panelId = null) {
 // the wording check flagged.
 let sceneSel = null;    // the head panel's id of the scene open
 let sceneChapter = "";  // the chapter listed alone ("" = all)
-let sceneFix = "";      // a fix filter on the list: "fix", "narration" or "voice" ("" = all scenes)
+let sceneFix = "";      // a fix filter on the list: "fix", "narration", "blank" ... ("" = all scenes)
+let blankIds = null;    // the ids the Empty pieces scan last flagged (null: not scanned yet)
 
 const sceneFlag = (g) => {
   const chapter = current.chapters.find((x) => x.id === g[0].chapter);
-  return youtube() && chapter && (chapter.wording || []).find((w) => w.line === g[0].narration);
+  return youtube() && chapter && (chapter.wording || []).find((w) => w.line === sceneLine(g).narration);
 };
 
 function sceneItem(g, n, first) {
-  const head = g[0], on = g.some((p) => p.enabled), words = (head.narration || "").trim();
+  const head = g[0], said = sceneLine(g), on = g.some((p) => p.enabled), words = (said.narration || "").trim();
   const flag = sceneFlag(g);
   const [cls, state] = !on ? ["off", g.some((p) => p.credits) ? "left out: credits" : "not in the video"]
-    : head.audio ? ["voiced", `${(head.duration || 0).toFixed(1)}s`]
+    : said.audio ? ["voiced", `${(said.duration || 0).toFixed(1)}s`]
     : words ? ["written", "no voice yet"] : ["todo", "not written"];
   const item = el("button", { type: "button", class: `scene-item${head.id === sceneSel ? " on" : ""}${on ? "" : " off"}`,
     "aria-current": head.id === sceneSel ? "true" : null, onclick: () => { sceneSel = head.id; renderPanels(); } },
-  el("img", { class: "scene-thumb", loading: "lazy", src: fileUrl(`panels/${head.file}`), alt: "" }),
+  el("img", { class: "scene-thumb", loading: "lazy", src: fileUrl(`panels/${(g.find((p) => p.enabled) || head).file}`), alt: "" }),
   el("span", { class: "scene-text" },
     el("span", { class: `scene-no${flag ? " warn" : ""}${head.pending ? " pend" : ""}` },
       `${n + 1}${g.length > 1 ? ` · ${plural(g.length, "piece")}` : ""}${flag ? " · check wording" : ""}${head.pending ? " · pending" : ""}`),
-    el("span", { class: "scene-words" }, words || (head.script_done ? "No narration" : "Not written yet"))),
+    el("span", { class: "scene-words" }, words || (said.script_done ? "No narration" : "Not written yet"))),
   el("span", { class: `scene-state ${cls}` }, state));
   return el("li", { class: first ? "first-in-chapter" : "" }, item);
 }
@@ -5030,7 +5173,18 @@ function renderPanels() {
     voice: groups.filter(noVoice),
     tall: groups.filter((g) => g.some((p) => p.enabled && tallM.has(p.file) && !decidedTall(p.file))),
     frame: groups.filter((g) => g.some((p) => notFrame(p) || autoFit(p))),  // any shown piece pending keeps the scene on the list
+    blank: groups.filter((g) => g.some((p) => p.enabled && blankIds && blankIds.has(p.id))),
   };
+  if (sceneFix === "blank" && !blankIds) sceneFix = "";  // a scan hasn't run (or its results were cleared)
+  // the Empty pieces chip works differently: it scans the pictures on click, then filters — so it's
+  // handled here, outside the fix-chips loop
+  const blankChip = $("#scene-blank");
+  blankChip.hidden = !all.length;
+  blankChip.classList.toggle("on", sceneFix === "blank");
+  blankChip.textContent = sceneFix === "blank" && blankIds
+    ? `Empty pieces · ${fixLists.blank.length}` : "Empty pieces";
+  $("#scene-delblank").hidden = sceneFix !== "blank" || !blankIds || !blankIds.size;
+  $("#scene-delblank").textContent = `Delete all empty · ${blankIds ? blankIds.size : 0}`;
   for (const [id, mode, label] of [["#scene-fix", "fix", "To fix"], ["#scene-nonarr", "narration", "No narration"],
                                    ["#scene-novoice", "voice", "No voice"], ["#scene-tall", "tall", "Tall panels"],
                                    ["#scene-frame", "frame", `Not ${frameLabel()}`]]) {
@@ -5065,7 +5219,8 @@ function renderPanels() {
   const none = groups.length ? null : words ? "No scene has those words."
     : { fix: "Nothing to fix: every scene is written and voiced.", narration: "Every scene is written.",
         voice: "Every scene is voiced.", tall: "No tall panels in these chapters.",
-        frame: "Every picture here is the frame's shape or has its part drawn." }[sceneFix] || null;
+        frame: "Every picture here is the frame's shape or has its part drawn.",
+        blank: "No empty pieces in these chapters." }[sceneFix] || null;
   $("#scene-list").replaceChildren(...items, ...(none ? [el("li", { class: "muted scene-none" }, none)] : []));
   const onItem = $("#scene-list .scene-item.on");
   if (onItem) onItem.scrollIntoView({ block: "nearest" });
@@ -5078,7 +5233,8 @@ function renderPanels() {
     : [el("div", { class: "empty-note" }, sceneFix && !words
         ? { fix: "Nothing to fix: every scene is written, voiced and checked.", narration: "Every scene is written.",
             voice: "Every scene is voiced.", tall: "No tall panels in these chapters.",
-            frame: "Every picture here is the frame's shape or has its part drawn." }[sceneFix]
+            frame: "Every picture here is the frame's shape or has its part drawn.",
+            blank: "No empty pieces in these chapters." }[sceneFix]
         : current.chapters.length ? "No scenes yet. Make the recap finds them." : "Add chapters to start.")]));
   $("#more").hidden = true;
   // the wording check's flags: the next one, from the scene open
@@ -5086,7 +5242,7 @@ function renderPanels() {
   $("#scene-check").hidden = !flagged.length;
   $("#scene-check").textContent = `To check · ${flagged.length}`;
   // the scenes still without narration: one click writes and voices just those
-  const unwritten = groups.filter((g) => !(g[0].narration || "").trim()).length;
+  const unwritten = groups.filter((g) => g.some((p) => p.enabled) && !(sceneLine(g).narration || "").trim()).length;
   $("#scene-fill").hidden = !unwritten;
   $("#scene-fill").textContent = `Fill missing · ${unwritten}`;
   // the scenes marked to come back to: the chip jumps to the next one
@@ -5133,7 +5289,7 @@ function renderPanels() {
     }
   };
   // the rail's head: the counts and the chapter chips (the chapter listed, or the open scene's, and All chapters)
-  const written = groups.filter((g) => (g[0].narration || "").trim()).length;
+  const written = groups.filter((g) => (sceneLine(g).narration || "").trim()).length;
   $("#script-back-name").textContent = current.name;
   $("#script-counts").textContent = groups.length || words
     ? `${sceneChapter ? names[sceneChapter] : "All chapters"} · ${plural(groups.length, "scene")} · ${written} written${flagged.length ? ` · ${flagged.length} to check` : ""}`
@@ -5154,6 +5310,25 @@ $("#scene-fill").addEventListener("click", async () => {
 $("#scene-find").addEventListener("input", () => renderPanels());
 for (const [id, mode] of [["#scene-fix", "fix"], ["#scene-nonarr", "narration"], ["#scene-novoice", "voice"], ["#scene-tall", "tall"], ["#scene-frame", "frame"]])
   $(id).addEventListener("click", () => { sceneFix = sceneFix === mode ? "" : mode; sceneSel = null; renderPanels(); });
+// Empty pieces: a click scans the pictures on the server, then the list filters to their scenes
+$("#scene-blank").addEventListener("click", async () => {
+  if (sceneFix === "blank") { sceneFix = ""; sceneSel = null; renderPanels(); return; }
+  const b = $("#scene-blank");
+  b.disabled = true;
+  b.textContent = "Scanning…";
+  try {
+    const r = await api(`/api/projects/${current.id}/panels/blank`, { method: "POST", json: {} });
+    blankIds = new Set(r.ids);
+    sceneFix = "blank";
+    sceneSel = null;
+  } catch (e) { notify(e.message); }
+  b.disabled = false;
+  renderPanels();
+});
+$("#scene-delblank").addEventListener("click", () => {
+  if (!blankIds || !blankIds.size) return;
+  deletePieces([...blankIds], `Delete ${plural(blankIds.size, "empty piece")}?`);
+});
 $("#script-back").addEventListener("click", (e) => { e.preventDefault(); showTab("chapters"); });
 $("#scene-chapter").addEventListener("change", (e) => { sceneChapter = e.target.value; sceneSel = null; renderPanels(); });
 // the arrow keys walk the list
@@ -5476,8 +5651,9 @@ $("#effect-preview").addEventListener("click", async (e) => {  // a few seconds 
 
 // the video look, minus what only means something inside this project (its drawn parts, its shorts)
 const VIDEO_PREF_KEYS = ["orientation", "resolution", "fps", "video_style", "motion", "motion_focus",
-  "remove_text", "trim_margins", "frame_fill", "frame_expand", "tall_mode", "tall_crop", "min_panel_seconds",
-  "intro_card", "panel_effect", "video_done", "pad_seconds", "transition_seconds",
+  "remove_text", "trim_margins", "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop",
+  "webtoon_video", "min_panel_seconds",
+  "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done", "pad_seconds", "transition_seconds",
   "video_split", "video_split_chapters", "video_split_hours", "editor_export", "editor_transition",
   "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font", "anime_style"];
 $("#video-defaults").addEventListener("click", async () => {
@@ -5903,16 +6079,6 @@ const WRITERS = [
   ["mistral", "Mistral", null],
   ["ollama", "Local model (Ollama)", "Free and private: runs on this computer with Ollama. Much less accurate at following the story, and slower."],
 ];
-const VOICE_LANGS = { a: "American English", b: "British English", e: "Spanish", f: "French", h: "Hindi", i: "Italian",
-  j: "Japanese", p: "Brazilian Portuguese", z: "Mandarin" };
-
-// A Kokoro voice's name from its code: "af_heart" is Heart (American English, female); short: just Heart
-function voiceName(code, short = false) {
-  const m = /^([a-z])([fm])_(.+)$/.exec(code || "");
-  if (!m || !VOICE_LANGS[m[1]]) return code || "";
-  const name = m[3].replace(/_/g, " ").replace(/\b\p{L}/gu, (ch) => ch.toUpperCase());
-  return short ? name : `${name} (${VOICE_LANGS[m[1]]}, ${m[2] === "m" ? "male" : "female"})`;
-}
 let setupPage = 0, setupPoll = null, setupKeyNote = null;
 let setupGpuPoll = null;  // (apart from setupPoll: the voice can download at the same time)
 const setupWants = { ocr: true, bubbles: true, scan: false, magi: false, magiLicense: false };
@@ -5951,9 +6117,10 @@ async function renderSetup() {
 }
 
 async function setupComputer(body) {
-  const v = await api("/api/addons/voice");
   const g = await api("/api/addons/gpu");
-  const c = globals.voice_provider === "chatterbox" ? await api("/api/addons/chatterbox") : null;
+  const cb = !["edge", "elevenlabs", "coqui_xtts"].includes(globals.voice_provider);  // Chatterbox: default and fallback
+  const c = cb ? await api("/api/addons/chatterbox") : null;
+  const p = cb ? await api("/api/addons/chatterbox-pkg") : null;
   const st = await loadStorage();
   body.append(
     el("p", {}, "Recap Studio turns comic and webtoon chapters into narrated recap videos. A few choices first; you can change any of them later in Settings."),
@@ -5962,48 +6129,48 @@ async function setupComputer(body) {
       (st.synced ? ` ${st.synced} syncs that folder: recaps run to several GB each, so pick another unless you want them uploaded.` : "") + " ",
       el("button", { type: "button", class: "link-btn", onclick: async () => { await changeProjectsFolder(); renderSetup(); } }, "Change…")),
     el("span", { class: "field-head" }, "This computer"),
-    globals.voice_provider === "kokoro_server"
-      ? (env.kokoro_server && env.kokoro_server.reachable
-          ? setupLine(true, `The Kokoro server answers (${plural(env.kokoro_server.voices.length, "voice")}); the voice model isn't needed here.`)
-          : setupLine(false, `The Kokoro server at ${globals.kokoro_url || "its address"} isn't answering: it reads ` +
-              "the narration aloud. Start it — its Docker container, say; you can carry on with setup meanwhile."))
-      : globals.voice_provider === "coqui_xtts"
+    globals.voice_provider === "coqui_xtts"
       ? (env.coqui_xtts && env.coqui_xtts.reachable
-          ? setupLine(true, `Coqui XTTS is installed (${plural(env.coqui_xtts.voices.length, "voice")} in data/xtts/voices); the voice model isn't needed here.`)
+          ? setupLine(true, `Coqui XTTS is installed (${plural(env.coqui_xtts.voices.length, "voice")} in data/xtts/voices).`)
           : setupLine(false, "Coqui XTTS isn't installed in the app: it reads the narration in a cloned voice. " +
               "pip install coqui-tts \"spacy[ja]\" into its environment — you can carry on with setup meanwhile."))
-      : globals.voice_provider === "chatterbox"
+      : cb
       ? (!env || !env.chatterbox || !env.chatterbox.reachable
-          ? setupLine(false, "Chatterbox isn't installed in the app: it reads the narration in a cloned or its own voice. " +
-              "pip install chatterbox-tts into its environment — you can carry on with setup meanwhile.")
+          ? (p && p.supported
+              ? setupLine(false, "Chatterbox isn't installed: it reads the narration in a cloned or its own " +
+                  "voice. Its package installs as a download.", chatterboxDownload(p, "/api/addons/chatterbox-pkg",
+                    "Install Chatterbox", `${p.download_mb} MB of Python packages, from PyPI.`))
+              : setupLine(false, "Chatterbox isn't installed in the app: it reads the narration in a cloned or " +
+                  "its own voice. Its package installs as a download on the app's own Python (3.12, 64-bit " +
+                  "Windows or Linux)."))
           : env.chatterbox.model
           ? setupLine(true, `Chatterbox is installed (${plural(env.chatterbox.voices.length, "voice")}); its voice model is here.`)
           : setupLine(false, "Chatterbox is installed, but its voice model isn't downloaded yet: it reads " +
               "the narration in a cloned or its own voice.", chatterboxDownload(c)))
-      : v.installed ? setupLine(true, `Voice model ready (${plural(env.voices.length, "voice")}).`)
-        : setupLine(false, "The voice model isn't downloaded yet. It reads the narration aloud.", voiceDownload(v)),
+      : setupLine(true, "The voice is online — nothing to download here."),
     env.ffmpeg ? setupLine(true, "ffmpeg found: it puts the videos together.")
       : setupLine(false, onWindows() ? "ffmpeg is missing, so videos can't be made. Run setup.ps1 again, or install ffmpeg and restart the app."
         : "ffmpeg is missing, so videos can't be made. Install it with your system's package manager (sudo apt install ffmpeg, " +
           "or sudo dnf install ffmpeg on Fedora with RPM Fusion), then restart the app."),
     ...[await fontsLine().catch(() => null), await menuLine().catch(() => null)].filter(Boolean),
-    env.gpu.available ? setupLine(true, `NVIDIA GPU found${env.gpu.card ? ` (${env.gpu.card})` : ""}: text reading and the voice run on it.`)
-      : env.gpu.card && g.offered ? setupLine(false, `Text reading and the voice run on the CPU. Your ${env.gpu.card} still encodes ` +
-        "the videos, but this copy carries the CPU build of the engine that reads text and speaks. That works, just more " +
-        "slowly; GPU support, a download, runs them on the card.", gpuDownload(g))
-      : env.gpu.card ? setupLine(false, `Text reading and the voice run on the CPU. Your ${env.gpu.card} still encodes the videos, ` +
-        "but this copy carries the CPU build of the engine that reads text and speaks (a GPU build is about 1.3 GB more). " +
+    env.gpu.available ? setupLine(true, `NVIDIA GPU found${env.gpu.card ? ` (${env.gpu.card})` : ""}: text reading runs on it.`)
+      : env.gpu.card && g.offered ? setupLine(false, `Text reading runs on the CPU. Your ${env.gpu.card} still encodes ` +
+        "the videos, but this copy carries the CPU build of the engine that reads text. That works, just more " +
+        "slowly; GPU support, a download, runs it on the card.", gpuDownload(g))
+      : env.gpu.card ? setupLine(false, `Text reading runs on the CPU. Your ${env.gpu.card} still encodes the videos, ` +
+        "but this copy carries the CPU build of the engine that reads text (a GPU build is about 1.3 GB more). " +
         "That works, just more slowly.")
-      : setupLine(false, "No NVIDIA GPU found: text reading and the voice run on the CPU. That works, just more slowly."),
+      : setupLine(false, "No NVIDIA GPU found: text reading runs on the CPU. That works, just more slowly."),
     env.video && env.video.nvenc ? setupLine(true, `Videos are encoded on the ${env.video.encoder || ""} GPU.`.replace("  ", " "))
       : setupLine(false, "Videos are encoded on the CPU (about half the speed of a GPU encoder)."));
 }
 
-function voiceDownload(st) {
+function chatterboxDownload(st, base = "/api/addons/chatterbox", button = "Download the model",
+                            note = `${(st.download_mb / 1000).toFixed(1)} GB, from Resemble AI on Hugging Face.`) {
   const box = el("div", { class: "setup-dl" });
   const draw = (s) => {
     clearTimeout(setupPoll);
-    if (s.installed) {  // the line turns into a tick once the voices are loaded
+    if (s.installed) {  // the line turns into a tick once it's here
       box.replaceChildren(el("span", { class: "ok" }, "Downloaded."));
       loadEnv().then(() => { if ($("#setup-dialog").open && SETUP_PAGES[setupPage] === "computer") renderSetup(); });
       return;
@@ -6011,33 +6178,10 @@ function voiceDownload(st) {
     const busy = s.state === "installing";
     box.replaceChildren(
       busy ? el("div", { class: "bar" }, el("div", { style: `width: ${Math.round(s.progress * 100)}%` })) : "",
-      el("span", { class: s.error ? "error" : "muted" }, busy ? s.message : s.error ? `The download failed: ${s.error}`
-        : `${s.download_mb} MB, from the kokoro-onnx project on GitHub.`),
-      busy ? el("button", { type: "button", class: "ghost small", onclick: async () => draw(await api("/api/addons/voice/cancel", { method: "POST" })) }, "Cancel")
-        : el("button", { type: "button", class: "small", onclick: async () => draw(await api("/api/addons/voice/install", { method: "POST" })) }, "Download the voice"));
-    if (busy) setupPoll = setTimeout(async () => draw(await api("/api/addons/voice")), 800);
-  };
-  draw(st);
-  return box;
-}
-
-function chatterboxDownload(st) {
-  const box = el("div", { class: "setup-dl" });
-  const draw = (s) => {
-    clearTimeout(setupPoll);
-    if (s.installed) {  // the line turns into a tick once the model is here
-      box.replaceChildren(el("span", { class: "ok" }, "Downloaded."));
-      loadEnv().then(() => { if ($("#setup-dialog").open && SETUP_PAGES[setupPage] === "computer") renderSetup(); });
-      return;
-    }
-    const busy = s.state === "installing";
-    box.replaceChildren(
-      busy ? el("div", { class: "bar" }, el("div", { style: `width: ${Math.round(s.progress * 100)}%` })) : "",
-      el("span", { class: s.error ? "error" : "muted" }, busy ? s.message : s.error ? `The download failed: ${s.error}`
-        : `${(s.download_mb / 1000).toFixed(1)} GB, from Resemble AI on Hugging Face.`),
-      busy ? el("button", { type: "button", class: "ghost small", onclick: async () => draw(await api("/api/addons/chatterbox/cancel", { method: "POST" })) }, "Cancel")
-        : el("button", { type: "button", class: "small", onclick: async () => draw(await api("/api/addons/chatterbox/install", { method: "POST" })) }, "Download the model"));
-    if (busy) setupPoll = setTimeout(async () => draw(await api("/api/addons/chatterbox")), 800);
+      el("span", { class: s.error ? "error" : "muted" }, busy ? s.message : s.error ? `The download failed: ${s.error}` : note),
+      busy ? el("button", { type: "button", class: "ghost small", onclick: async () => draw(await api(`${base}/cancel`, { method: "POST" })) }, "Cancel")
+        : el("button", { type: "button", class: "small", onclick: async () => draw(await api(`${base}/install`, { method: "POST" })) }, button));
+    if (busy) setupPoll = setTimeout(async () => draw(await api(base)), 800);
   };
   draw(st);
   return box;
@@ -6249,23 +6393,19 @@ function writerDetails(p) {
   return box;
 }
 
-function setupVoice(body) {
-  const server = globals.voice_provider === "kokoro_server";
+async function setupVoice(body) {
   const coqui = globals.voice_provider === "coqui_xtts";
-  const cb = globals.voice_provider === "chatterbox";
-  if (server && !(env.kokoro_server || {}).reachable) {
-    body.append(el("p", {}, `The Kokoro server at ${globals.kokoro_url || "its address"} isn't answering. ` +
-      "Start it — its Docker container, say — then come back to this step; you can carry on with setup meanwhile."));
-    return;
-  }
+  const edge = globals.voice_provider === "edge";
+  const eleven = globals.voice_provider === "elevenlabs";
+  const cb = !coqui && !edge && !eleven;  // Chatterbox: the default and the fallback
   if (coqui && !(env.coqui_xtts || {}).reachable) {
     body.append(el("p", {}, "Coqui XTTS isn't installed in this copy of the app: " +
       "pip install coqui-tts \"spacy[ja]\" into its environment, then come back to this step."));
     return;
   }
   if (cb && !((env || {}).chatterbox || {}).reachable) {
-    body.append(el("p", {}, "Chatterbox isn't installed in this copy of the app: " +
-      "pip install chatterbox-tts into its environment, then come back to this step."));
+    body.append(el("p", {}, "Chatterbox isn't installed in this copy of the app: go back to the first " +
+      "step to install it (a download), then come back to this step."));
     return;
   }
   if (cb && !((env || {}).chatterbox || {}).model) {
@@ -6273,15 +6413,32 @@ function setupVoice(body) {
       "to download it; you can carry on with setup meanwhile."));
     return;
   }
-  if (!server && !coqui && !cb && !env.tts_ready) {
-    body.append(el("p", {}, "The voice model isn't downloaded yet. Go back to the first step to download it; you can carry on with setup meanwhile."));
-    return;
+  let voices, chosen, key, provider, labelOf;
+  if (coqui) {
+    voices = (env.coqui_xtts || {}).voices || [];
+    [chosen, key, provider, labelOf] = [globals.coqui_voice, "coqui_voice", "coqui_xtts", (v) => v];
+  } else if (cb) {
+    voices = (env.chatterbox || {}).voices || [];
+    [chosen, key, provider, labelOf] = [globals.chatterbox_voice, "chatterbox_voice", "chatterbox", (v) => v];
+  } else if (edge) {
+    try {
+      voices = (await api("/api/voices/edge")).voices;
+    } catch (e) { body.append(el("p", { class: "error" }, e.message)); return; }
+    [chosen, key, provider, labelOf] = [globals.edge_voice, "edge_voice", "edge",
+      (v) => `${v.name} (${v.locale}, ${(v.gender || "").toLowerCase()})`];
+  } else {
+    try {
+      voices = (await api("/api/voices/elevenlabs")).voices;
+    } catch (e) {
+      body.append(el("p", { class: "error" }, `Couldn't get the ElevenLabs voices: ${e.message} ` +
+        "Add a working key in Settings → Voice, then come back to this step."));
+      return;
+    }
+    [chosen, key, provider, labelOf] = [globals.elevenlabs_voice, "elevenlabs_voice", "elevenlabs", (v) => v.name];
   }
-  const voices = server ? env.kokoro_server.voices : coqui ? (env.coqui_xtts || {}).voices || []
-    : cb ? (env.chatterbox || {}).voices || [] : env.voices;
-  const sel = el("select", {}, ...voices.map((v) => el("option", { value: v }, voiceName(v))));
-  sel.value = coqui ? globals.coqui_voice : cb ? globals.chatterbox_voice : globals.voice;
-  sel.addEventListener("change", () => saveGlobal({ [coqui ? "coqui_voice" : cb ? "chatterbox_voice" : "voice"]: sel.value }));
+  const sel = el("select", {}, ...voices.map((v) => el("option", { value: v.id || v }, labelOf(v))));
+  sel.value = chosen;
+  sel.addEventListener("change", () => saveGlobal({ [key]: sel.value }));
   const speed = el("input", { type: "number", step: "0.05", min: "0.5", max: "2" });
   speed.value = globals.speed;
   speed.addEventListener("change", () => saveGlobal({ speed: Number(speed.value) }));
@@ -6291,19 +6448,16 @@ function setupVoice(body) {
     play.textContent = "Making a sample…";
     try {
       const r = await fetch("/api/voice/sample", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ voice: sel.value, speed: Number(speed.value), provider: server ? "kokoro_server" : coqui ? "coqui_xtts" : cb ? "chatterbox" : "kokoro" }) });
+        body: JSON.stringify({ voice: sel.value, speed: Number(speed.value), provider }) });
       if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
       new Audio(URL.createObjectURL(await r.blob())).play();
     } catch (e) { notify(e.message); }
     play.disabled = false;
     play.textContent = "▶ Play a sample";
   });
-  body.append(el("p", {}, server
-    ? "The voice that reads the narration, spoken by your Kokoro server — nothing to pay, and no voice model on this " +
-      "computer. Settings → Voice has its address, Microsoft Edge's online voices (free) and ElevenLabs (paid), and each " +
-      "chapter's 🎙 button takes your own recording."
-    : "The voice that reads the narration. It runs on this computer (Kokoro), so there's nothing to pay. " +
-      "Settings → Voice also has Microsoft Edge's online voices (free) and ElevenLabs (paid), and each chapter's 🎙 button takes your own recording."),
+  body.append(el("p", {}, "The voice that reads the narration, with a sample to try. Settings → Voice also has " +
+      "Coqui XTTS and Chatterbox on this computer, Microsoft Edge's online voices (free) and ElevenLabs (paid), " +
+      "and each chapter's 🎙 button takes your own recording."),
     el("label", {}, "Voice ", sel), el("label", {}, "Speed ", speed), el("div", {}, play));
 }
 
@@ -6367,7 +6521,8 @@ async function setupDone(body) {
   body.append(el("p", {}, "You're set. Everything chosen here is also in Settings, and Settings → Run setup again brings this back."),
     el("ul", { class: "setup-summary" },
       el("li", {}, `Script: ${writerLabel()}`),
-      el("li", {}, `Voice: ${globals.voice}, speed ${globals.speed}`),
+      el("li", {}, `Voice: ${{ edge: `Edge's ${globals.edge_voice}`, elevenlabs: `ElevenLabs ${globals.elevenlabs_voice || ""}`,
+        coqui_xtts: `XTTS ${globals.coqui_voice || ""}` }[globals.voice_provider] || `Chatterbox ${globals.chatterbox_voice || ""}`}, speed ${globals.speed}`),
       el("li", {}, `Videos encoded on the ${gpu ? `${env.video.encoder || ""} GPU`.trim() : "CPU"}`),
       g.offered && !g.active && g.installed ? el("li", {}, "GPU support downloaded: close Recap Studio and open it again to use it")
         : g.offered && g.state === "installing" ? el("li", {}, "GPU support still downloading: once it's done, close Recap " +
@@ -6414,8 +6569,7 @@ function renderStorage() {
   $("#projects-move-msg").textContent = moving ? `${m.message} (${m.done} of ${m.total})` : "";
   $("#projects-move-bar").style.width = `${Math.round(100 * m.done / Math.max(1, m.total))}%`;
   $("#projects-change").disabled = moving;
-  $("#storage-other").textContent = `Settings and API keys: ${storage.data}. Voice model: ${storage.models}. ` +
-    `Add-ons: ${storage.addons}.`;
+  $("#storage-other").textContent = `Settings and API keys: ${storage.data}. Add-ons: ${storage.addons}.`;
 }
 
 async function pickFolder(start) {

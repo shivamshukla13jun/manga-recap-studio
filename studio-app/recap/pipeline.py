@@ -201,11 +201,14 @@ def _chapters(job, project):
 def _targets(job, project, credits=False):
     """Panels this job should touch: enabled ones in the job's chapters, or just the selected ones.
     credits: also the ones left out as the scan group's pages (Read text: their words tell the
-    group's pages from the series' own cards, which are put back)."""
+    group's pages from the series' own cards, which are put back), and the ones left out of scenes
+    that are used (the script writer is told what they say: scenes.left_out_text)."""
     only = set(job["only"] or [])
+    beside = {x["id"] for g in scenes.all_groups(project["panels"]) if any(x.get("enabled", True) for x in g)
+              for x in g} if credits else ()
     chapters = {c["id"] for c in _chapters(job, project)}
     return [p for p in project["panels"]
-            if (p["id"] in only or p.get("enabled", True) or credits and p.get("credits"))
+            if (p["id"] in only or p.get("enabled", True) or credits and (p.get("credits") or p["id"] in beside))
             and p["chapter"] in chapters and (not only or p["id"] in only)]
 
 
@@ -850,8 +853,9 @@ def _scene_image(d, group):
     return scenes.stack([panels.imread(d / "panels" / x["file"]) for x in group])
 
 
-def _scene_text(group) -> str:
-    text = "\n".join(x["text"] for x in group if x.get("text"))
+def _scene_text(group, beside=None) -> str:
+    """beside: scenes.left_out_text, what the scene's left-out pieces say."""
+    text = "\n".join(t for x in group for t in [x.get("text"), *(beside or {}).get(x["id"], [])] if t)
     guesses = "; ".join(g for g in (magi.describe(x.get("speakers")) for x in group) if g)
     return text + (f"\n(Automatic speaker guesses, often wrong; trust the image: {guesses})" if guesses else "")
 
@@ -894,6 +898,7 @@ def _script_ollama(job, p, targets, label=None):
     first = order[targets[0][0]["id"]] if targets else 0
     history = [x["narration"] for x in p["panels"][:first] if x["narration"]][-6:]
     size = max(1, int(s["panels_per_batch"]))
+    beside = scenes.left_out_text(p["panels"])
     done = 0
     for b in range(0, len(targets), size):
         _check(job)
@@ -901,7 +906,7 @@ def _script_ollama(job, p, targets, label=None):
         batch = []
         for n, group in enumerate(chunk, start=1):
             img = _scene_image(d, group) if use_vision else None
-            batch.append((n, img, _scene_text(group), markers.get(group[0]["id"], "")))
+            batch.append((n, img, _scene_text(group, beside), markers.get(group[0]["id"], "")))
         result = script.narrate_batch(
             url, model, system, batch, "\n".join(history), use_vision, think, float(s["temperature"])
         )
@@ -1175,6 +1180,7 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
     write_heads = {g[0]["id"] for g in write} if write is not None else None
     pages = [x for x in p["pages"] if x["chapter"] == chapter["id"]]
     scroll = _scrolls(p["settings"], pages)
+    beside = scenes.left_out_text(p["panels"])
     items = []  # one entry per scene: its pieces with images and text
     for g in groups:
         pieces = []
@@ -1184,8 +1190,9 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
                 raise ValueError(f"panel image missing: {x['file']}")
             guesses = magi.describe(x.get("speakers"))  # Magi's, when it has run on this chapter
             pieces.append({"id": x["id"], "img": img, "text": x.get("text", ""), "speakers": guesses,
+                           "beside": beside.get(x["id"], []),
                            "translated": bool(x.get("bubbles")),
-                           "tokens": claude.piece_tokens(img, x.get("text", "") + guesses),
+                           "tokens": claude.piece_tokens(img, "".join([x.get("text", ""), guesses, *beside.get(x["id"], [])])),
                            "images": claude.piece_images(img)})
         items.append(pieces)
     if write is None:  # the writer regroups the pieces anyway, so a scene too big for one request is cut
@@ -1246,9 +1253,9 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
                 members = ids[first - 1:last]
                 if fixed is not None and not next(sc for sc in fixed if sc["first"] == first)["write"]:
                     continue
+                scenes.set_joined(proj["panels"], members)
                 for j, pid_ in enumerate(members):
                     x = by_id[pid_]
-                    x["joined"] = j > 0
                     x["narration"] = narration if j == 0 else ""
                     x["script_done"] = True
                     x["audio"], x["duration"] = None, 0.0
@@ -1408,7 +1415,7 @@ def _voice_intros(job, p, d) -> int:
     s, pid = p["settings"], p["id"]
     if not s.get("intro_card", True):
         return 0
-    provider = s.get("voice_provider", "kokoro")
+    provider = tts.provider_of(s)
     service = online_voices.PROVIDERS.get(provider, provider)
     todo = []
     for c in _chapters(job, p):
@@ -1454,7 +1461,7 @@ def _voice_lines(job, p, d, targets, report, give_up=False):
     ahead leaves the line for Voice, which pauses)."""
     pid, s = p["id"], p["settings"]
     results = {}
-    provider = s.get("voice_provider", "kokoro")
+    provider = tts.provider_of(s)
     service = online_voices.PROVIDERS.get(provider, provider)
 
     def speak(panel):
@@ -1996,6 +2003,11 @@ def _prepared(p, d, items, prepare, pieces, redo=False):
     if focus.wanted(s) and video.scene_motion(s):
         focus.attach(items, d, compute=prepare is not None,
                      progress=prepare and (lambda done, total: prepare("finding each scene's subject", done, total)))
+    if s.get("backdrop_style") == "video":  # a video behind the panels instead of the blurred sides
+        bk = video.backdrop_file(d)
+        if bk:
+            for it in items:
+                it["backdrop"] = str(bk)
     return items
 
 

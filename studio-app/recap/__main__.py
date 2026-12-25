@@ -211,6 +211,8 @@ def main():
     move_old_layout()  # an installed copy that kept its data beside itself: before anything reads its settings
     from . import gpu
     gpu.activate()  # the downloaded GPU build of ONNX Runtime, if any: before anything imports onnxruntime
+    from . import chatterbox
+    chatterbox.activate()  # the downloaded chatterbox-tts wheels, if any: before anything imports them
 
     from . import updates
     if args.server:

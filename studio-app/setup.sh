@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One-time setup on Linux, from source: the Python environment, the packages (with Qt for the window) and the
-# Kokoro voice model. Needs Python 3.12 or newer, with its venv module (Ubuntu and Debian: python3.12-venv).
+# One-time setup on Linux, from source: the Python environment and the packages (with Qt for the window).
+# Needs Python 3.12 or newer, with its venv module (Ubuntu and Debian: python3.12-venv).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,9 +25,12 @@ echo "Installing packages..."
 .venv/bin/python -m pip install --upgrade pip
 # the window: Qt's web view (Chromium, like Windows' Edge window), all from pip
 .venv/bin/python -m pip install -r requirements.txt "pywebview[qt]"
+# Chatterbox, the default voice: without its dependency list — its pins fight the app's and
+# s3tokenizer's is junk it never imports; requirements.txt has the few they actually need
+.venv/bin/python -m pip install --no-deps "chatterbox-tts==0.1.7" "s3tokenizer==0.3.0"
 
-# NVIDIA GPU: swap in the GPU build of ONNX Runtime (with its CUDA/cuDNN libraries) so text reading and the voice
-# run on the GPU; the app falls back to the CPU if it can't.
+# NVIDIA GPU: swap in the GPU build of ONNX Runtime (with its CUDA/cuDNN libraries) so text reading
+# runs on the GPU; the app falls back to the CPU if it can't.
 if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
   echo "NVIDIA GPU found; installing GPU support (about 1.6 GB)..."
   .venv/bin/python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.31.0"

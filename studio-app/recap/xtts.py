@@ -2,7 +2,7 @@
 in a voice cloned from a sample file in data/xtts/voices, in any of the model's 17 languages.
 The model (XTTS-v2, about 1.8 GB from Hugging Face on first use) loads once and stays resident
 while the app runs, so testing voices and settings doesn't pay the load cost again — no Docker.
-Each line becomes mono samples at tts.SAMPLE_RATE, like tts.synthesize."""
+Each line becomes mono samples at tts.SAMPLE_RATE, like the other voices."""
 import os
 import subprocess
 import tempfile

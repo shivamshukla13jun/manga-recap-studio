@@ -1,7 +1,5 @@
-"""Other voices, as an alternative to Kokoro on this computer:
+"""The online voices:
 
-- A Kokoro-FastAPI server the user runs (the kokoro-fastapi Docker image, say): the same voices,
-  over the OpenAI-compatible /v1/audio/speech endpoint, so the voice model doesn't have to be here.
 - Microsoft Edge's voices (free, no key): through the edge-tts package, which uses the service behind
   Edge's Read Aloud. It isn't an official API, so Microsoft can change or limit it.
 - ElevenLabs (paid, your own API key), through its text-to-speech API.
@@ -9,7 +7,7 @@
 (Coqui XTTS and Chatterbox, the other providers, aren't here: they run in this process —
 see xtts.py and chatterbox.py.)
 
-Each turns one narration line into mono samples at tts.SAMPLE_RATE, like tts.synthesize.
+Each turns one narration line into mono samples at tts.SAMPLE_RATE, like the other voices.
 """
 import asyncio
 import io
@@ -26,10 +24,9 @@ from .tts import SAMPLE_RATE
 
 log = logging.getLogger(__name__)
 
-PROVIDERS = {"kokoro": "Kokoro (on this computer)", "kokoro_server": "Kokoro (on a server)",
-             "edge": "Microsoft Edge voices", "elevenlabs": "ElevenLabs",
+PROVIDERS = {"edge": "Microsoft Edge voices", "elevenlabs": "ElevenLabs",
              "coqui_xtts": "Coqui XTTS (on this computer)", "chatterbox": "Chatterbox (on this computer)"}
-WORKERS = {"kokoro_server": 4, "edge": 4, "elevenlabs": 2,
+WORKERS = {"edge": 4, "elevenlabs": 2,
            "coqui_xtts": 1, "chatterbox": 1}  # lines voiced at once (the local models voice one at a time)
 EDGE_DEFAULT = "en-US-AndrewNeural"
 ELEVEN_BASE = "https://api.elevenlabs.io"
@@ -118,57 +115,6 @@ def edge_speak(text: str, voice: str, speed: float) -> np.ndarray:
         a, sr = sf.read(io.BytesIO(mp3), dtype="float32")
         return _resample(a.mean(axis=1) if a.ndim > 1 else a, sr)
     return _retrying(once, "Edge voice")
-
-
-# ---- Kokoro on a server ---------------------------------------------------------
-# The same voices, read by a Kokoro-FastAPI server the user starts and keeps running (its Docker
-# image, say): Settings → Voice gives its address. The voice model here isn't needed for it.
-
-KOKORO_URL = "http://localhost:8880"  # the image's default
-
-
-def _server(url: str) -> str:
-    return (url or "").strip().rstrip("/") or KOKORO_URL
-
-
-def _kokoro(method: str, url: str, path: str, **kw) -> requests.Response:
-    try:
-        r = requests.request(method, _server(url) + path, timeout=TIMEOUT, **kw)
-    except requests.RequestException as e:
-        raise Problem("busy", f"The Kokoro server at {_server(url)} isn't answering: "
-                              f"{type(e).__name__}: {e}") from e
-    if r.status_code < 400:
-        return r
-    try:
-        detail = r.json().get("detail")
-    except ValueError:
-        detail = None
-    message = (detail.get("message") if isinstance(detail, dict) else str(detail or "")) or r.text[:200]
-    if "voice" in message.lower():
-        raise Problem("voice", f"Kokoro server: {message}")
-    if r.status_code == 429 or r.status_code >= 500:
-        raise Problem("busy", f"Kokoro server is busy (HTTP {r.status_code}): {message}")
-    raise Problem("bad", f"Kokoro server (HTTP {r.status_code}): {message}")
-
-
-def kokoro_server_voices(url: str) -> list[str]:
-    """The server's voices (the same names Kokoro on this computer has)."""
-    try:
-        voices = _kokoro("GET", url, "/v1/audio/voices").json().get("voices", [])
-        return sorted(str(v.get("id") if isinstance(v, dict) else v) for v in voices)
-    except (ValueError, TypeError) as e:
-        raise Problem("bad", f"The Kokoro server's answer wasn't understood: {e}") from e
-
-
-def kokoro_server_speak(text: str, voice: str, url: str, speed: float) -> np.ndarray:
-    body = {"model": "kokoro", "input": text, "voice": voice or "af_heart",
-            "speed": float(speed), "response_format": "wav", "stream": False}
-
-    def once():
-        r = _kokoro("POST", url, "/v1/audio/speech", json=body)
-        a, sr = sf.read(io.BytesIO(r.content), dtype="float32")
-        return _resample(a.mean(axis=1) if a.ndim > 1 else a, sr)
-    return _retrying(once, "Kokoro server")
 
 
 # ---- ElevenLabs ------------------------------------------------------------------

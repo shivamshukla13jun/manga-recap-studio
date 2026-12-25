@@ -1,4 +1,4 @@
-# One-time setup: Python environment, packages, and the Kokoro voice model.
+# One-time setup: Python environment and packages.
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -23,9 +23,12 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
 Write-Host "Installing packages..."
 & .venv\Scripts\python.exe -m pip install --upgrade pip
 & .venv\Scripts\python.exe -m pip install -r requirements.txt
+# Chatterbox, the default voice: without its dependency list — its pins fight the app's and
+# s3tokenizer's is junk it never imports; requirements.txt has the few they actually need
+& .venv\Scripts\python.exe -m pip install --no-deps "chatterbox-tts==0.1.7" "s3tokenizer==0.3.0"
 
 # NVIDIA GPU: swap in the GPU build of ONNX Runtime (with its CUDA/cuDNN libraries) so
-# text reading and the voice run on the GPU; the app falls back to the CPU if it can't.
+# text reading runs on the GPU; the app falls back to the CPU if it can't.
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     Write-Host "NVIDIA GPU found; installing GPU support (about 1.3 GB)..."
     & .venv\Scripts\python.exe -m pip install "onnxruntime-gpu[cuda,cudnn]==1.31.0"

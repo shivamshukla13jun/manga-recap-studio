@@ -129,19 +129,89 @@ IMPACT_SECONDS = 0.7
 IMPACT_PX = 10.0
 FLASH_SECONDS = 0.25  # a "flash" scene's white flash-in
 
+# the sides behind a fitted picture (the backdrop settings): "blur" is its zoomed copy;
+# "video" plays the project's backdrop file behind it — a folder holding its one video
+BACKDROP_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi")
+
+
+def backdrop_file(project_dir) -> Path | None:
+    """The video a project plays behind its panels (backdrop_style "video"), or None."""
+    folder = Path(project_dir) / "backdrop"
+    if folder.is_dir():
+        for f in sorted(folder.iterdir()):
+            if f.suffix.lower() in BACKDROP_EXTS:
+                return f
+    return None
+
+
+class VideoBg:
+    """A video looping behind the panels instead of the picture's blurred sides.
+
+    Only the path lives in it until a frame is asked for, so a clip carrying it stays cheap
+    to send to a drawing process. offset: where in the video it starts — the renderer sets
+    each scene's to where it begins, so the background plays continuously across the chapter."""
+
+    def __init__(self, path, W: int, H: int, alpha: float, offset: float = 0.0):
+        self.path, self.W, self.H = str(path), W, H
+        self.alpha, self.offset = min(1.0, max(0.0, float(alpha))), float(offset)
+        self._cap = self._last = None
+        self._pos, self._frames = -1, 0
+        self._fps = 25.0
+
+    def __getstate__(self):  # sent to drawing processes without the open video
+        return {**self.__dict__, "_cap": None}
+
+    def frame(self, t: float):
+        """The backdrop at t seconds in, covering the frame at alpha brightness; None when the
+        video can't be read (the caller falls back to the blurred copy)."""
+        if self._cap is None:
+            cap = cv2.VideoCapture(self.path)
+            if not cap.isOpened():
+                return None
+            self._fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            self._frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+            self._cap = cap
+        idx = max(0, int((t + self.offset) * self._fps))
+        if self._frames:
+            idx %= self._frames  # it loops
+        if idx == self._pos:
+            return self._last
+        if idx < self._pos:  # an earlier frame is asked for (a crossfade, or a loop point): rewind
+            self._cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            self._pos = idx - 1
+        fr = None
+        while self._pos < idx:
+            ok, fr = self._cap.read()
+            if not ok:  # a tail that won't read (a count too high): keep the last good frame for it
+                self._pos = idx
+                break
+            self._pos += 1
+        if fr is not None:
+            w, h = fr.shape[1], fr.shape[0]
+            s = max(self.W / w, self.H / h)
+            img = cv2.resize(fr, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+            y0, x0 = max(0, (img.shape[0] - self.H) // 2), max(0, (img.shape[1] - self.W) // 2)
+            img = img[y0:y0 + self.H, x0:x0 + self.W]
+            self._last = img if self.alpha == 1.0 else cv2.convertScaleAbs(img, alpha=self.alpha)
+        return self._last
+
 
 class Clip:
     def __init__(self, img: np.ndarray, duration: float, W: int, H: int, motion: bool, focus=None,
-                 effect=None, fill=False):
+                 effect=None, fill=False, backdrop=None, bg_alpha=0.85, bg_kind="blur"):
         """focus: the scene's subject [center x, center y, width, height] as fractions of the picture (see
         focus.py); a scene that zooms then zooms in toward it instead of the middle.
         fill: cover the whole frame, cropping the overflow, instead of fitting inside a blurred backdrop —
-        a picture too tall or wide to crop is panned through, filling the frame the whole way."""
+        a picture too tall or wide to crop is panned through, filling the frame the whole way.
+        backdrop: a VideoBg playing behind the fitted picture instead of the blurred copy;
+        bg_alpha: the sides' brightness when it blurs (or when the video can't be read);
+        bg_kind: "sharp" fills the sides with the picture itself, full detail, not the blur."""
         self.duration = duration
         self.effect = effect
+        self.vbg, self.bg_alpha, self.bg_kind = backdrop, min(1.0, max(0.0, float(bg_alpha))), bg_kind
         self.W, self.H = W, H
         ph, pw = img.shape[:2]
-        margin = 0.9
+        margin = 1.0  # the panel touches the frame's edges, like recap videos do
         self.mode, s_max = None, None
         if fill:
             # a little past exactly covering (1.04), so a shake or punch never shows a sliver of backdrop
@@ -191,6 +261,9 @@ class Clip:
                 s1 = max(fit * 1.06, s1 * 0.97)
             self.end = (s1, center(pw, W, fx, s1), center(ph, H, fy, s1))
             s_max = s1
+        # the sharp backdrop needs the picture at full detail: it's made here, before the
+        # pre-shrink below softens it (the blurred copy is small anyway, made lazily after)
+        self.bg = (self._sharp_bg(img, pw, ph) if self.vbg is None and self.bg_kind == "sharp" else None)
         # pre-shrink big sources once so per-frame warps stay cheap
         pre = min(1.0, s_max * 1.05)
         if pre < 1.0:
@@ -198,16 +271,32 @@ class Clip:
         self.img, self.pre = img, pre
         self.pw, self.ph = pw, ph
         self.s_pan = s_max
-        # blurred, darkened backdrop that fills the frame
+        # the blurred backdrop, made lazily only when there's no video playing behind instead
+        if self.vbg is None and self.bg is None:
+            self.bg = self._blur_bg()
+        self._still = None  # a static clip's picture, drawn once (never when an effect animates it)
+        self._white = np.full((H, W, 3), 255, np.uint8) if effect == "flash" else None
+
+    def _sharp_bg(self, img: np.ndarray, pw: int, ph: int) -> np.ndarray:
+        """The picture cover-scaled to fill the frame at full detail — the sides it sits in."""
+        W, H = self.W, self.H
         cover = max(W / pw, H / ph)
-        small = cv2.resize(img, (max(1, int(pw * cover / 8)), max(1, int(ph * cover / 8))), interpolation=cv2.INTER_AREA)
-        small = cv2.GaussianBlur(small, (0, 0), 6)
+        bg = cv2.resize(img, (int(pw * cover) + 2, int(ph * cover) + 2),
+                        interpolation=cv2.INTER_AREA if cover < 1 else cv2.INTER_LINEAR)
+        y0, x0 = (bg.shape[0] - H) // 2, (bg.shape[1] - W) // 2
+        return (bg[y0:y0 + H, x0:x0 + W].astype(np.float32) * self.bg_alpha).astype(np.uint8)
+
+    def _blur_bg(self) -> np.ndarray:
+        """The picture cover-scaled to fill the frame, blurred and dimmed — the sides it sits in."""
+        W, H, pw, ph = self.W, self.H, self.pw, self.ph
+        cover = max(W / pw, H / ph)
+        small = cv2.resize(self.img, (max(1, int(pw * cover / 8)), max(1, int(ph * cover / 8))),
+                           interpolation=cv2.INTER_AREA)
+        small = cv2.GaussianBlur(small, (0, 0), 4)
         bg = cv2.resize(small, (int(pw * cover) + 2, int(ph * cover) + 2), interpolation=cv2.INTER_LINEAR)
         y0 = (bg.shape[0] - H) // 2
         x0 = (bg.shape[1] - W) // 2
-        self.bg = (bg[y0:y0 + H, x0:x0 + W].astype(np.float32) * 0.4).astype(np.uint8)
-        self._still = None  # a static clip's picture, drawn once (never when an effect animates it)
-        self._white = np.full((H, W, 3), 255, np.uint8) if effect == "flash" else None
+        return (bg[y0:y0 + H, x0:x0 + W].astype(np.float32) * self.bg_alpha).astype(np.uint8)
 
     def frame(self, t: float, out: np.ndarray | None = None) -> np.ndarray:
         """The picture at time t, drawn into out (H x W x 3) when given."""
@@ -219,10 +308,15 @@ class Clip:
         W, H, pw, ph = self.W, self.H, self.pw, self.ph
         s, tx, ty = self.placement(_ease(t / self.duration) if self.duration > 0 else 1.0)
         k = s / self.pre  # scale relative to the pre-shrunk image
+        b = self.vbg.frame(t) if self.vbg is not None else None
+        if b is None:  # the blurred copy — or the fallback when the backdrop video can't be read
+            if self.bg is None:
+                self.bg = self._blur_bg()
+            b = self.bg
         if out is None:
-            out = self.bg.copy()
+            out = b.copy()
         else:
-            np.copyto(out, self.bg)
+            np.copyto(out, b)
         x0, y0 = max(0, int(np.ceil(tx))), max(0, int(np.ceil(ty)))
         x1, y1 = min(W, int(tx + pw * s)), min(H, int(ty + ph * s))
         if x1 > x0 and y1 > y0:  # warp only the part of the frame the panel covers
@@ -301,12 +395,21 @@ class SceneSegment:
         self.effect = item.get("effect")
         self.focus = item.get("focus")
         self.fill = outpaint.fills_frame(settings)
+        self.backdrop = item.get("backdrop")  # a video behind the pictures, or None for the picture's sides
+        self.bg_alpha = float(settings.get("backdrop_alpha", 0.85))
+        self.bg_kind = settings.get("backdrop_style", "blur")  # "sharp": the picture unblurred
+        self.video_offset = 0.0  # where the scene starts in the chapter: render_piece sets it
         self._clips = None
+
+    def _vbg(self, at: float = 0.0):
+        return (VideoBg(self.backdrop, self.W, self.H, self.bg_alpha, offset=self.video_offset + at)
+                if self.backdrop else None)
 
     def _build(self) -> list:
         if len(self.images) == 1:
             return [(Clip(stack([imread(p) for p in self.images]), self.duration, self.W, self.H, self.motion,
-                          self.focus, self.effect, fill=self.fill), 0.0)]
+                          self.focus, self.effect, fill=self.fill,
+                          backdrop=self._vbg(), bg_alpha=self.bg_alpha, bg_kind=self.bg_kind), 0.0)]
         # several pieces: a shot each inside the scene's time instead of scrolling the stack; a piece
         # holding text stays up a little longer (the words are what the line is about)
         weights = [(1.4 if b else 1.0) for b in self.bubbled[:len(self.images)]] + \
@@ -316,7 +419,8 @@ class SceneSegment:
         for i, path in enumerate(self.images):
             dur = self.duration * weights[i] / total
             clips.append((Clip(imread(path), dur, self.W, self.H, self.motion, None, self.effect,
-                               fill=self.fill), at))
+                               fill=self.fill, backdrop=self._vbg(at), bg_alpha=self.bg_alpha,
+                               bg_kind=self.bg_kind), at))
             at += dur
         return clips
 
@@ -467,7 +571,7 @@ class IntroSegment:
         pass
 
 
-def preview_effect(panel: Path, settings: dict, effect: str, out_dir: Path) -> str:
+def preview_effect(panel: Path, settings: dict, effect: str, out_dir: Path, backdrop=None) -> str:
     """One panel drawn with the chosen scene effect for a few seconds, as a small mp4 in output/:
     what Video settings' Preview plays (the panel's own picture, at 480p and no sound)."""
     ffmpeg = find_ffmpeg()
@@ -477,7 +581,11 @@ def preview_effect(panel: Path, settings: dict, effect: str, out_dir: Path) -> s
     fps, seconds = 15, 3.0
     clip = Clip(imread(panel), seconds, W, H, scene_motion(settings),
                 effect=effect if effect not in ("", "none") else None,
-                fill=outpaint.fills_frame(settings))
+                fill=outpaint.fills_frame(settings),
+                backdrop=(VideoBg(backdrop, W, H, float(settings.get("backdrop_alpha", 0.85)))
+                          if backdrop else None),
+                bg_alpha=float(settings.get("backdrop_alpha", 0.85)),
+                bg_kind=settings.get("backdrop_style", "blur"))
     out_dir.mkdir(exist_ok=True)
     name = f"preview-{effect or 'none'}.mp4"
     proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
@@ -507,7 +615,12 @@ class StripSegment:
         """item: {"pages": [(path, w, h)], "scenes": [{"y0", "y1", "audio", "narration", "enabled"}]},
         scene rows given in the strip with every page scaled to the first page's width."""
         self.W, self.H, self.fps = W, H, int(settings["fps"])
-        self.sw = W if H > W else int(W * 0.42) // 2 * 2  # strip width on screen
+        # strip width on screen: filling the frame takes it edge to edge, as a portrait frame always does
+        self.sw = W if H > W or outpaint.fills_frame(settings) else int(W * 0.42) // 2 * 2
+        self._bg_alpha = min(1.0, max(0.0, float(settings.get("backdrop_alpha", 0.85))))
+        self.vbg = (VideoBg(item["backdrop"], W, H, self._bg_alpha)
+                    if item.get("backdrop") else None)
+        self.video_offset = 0.0  # where the strip starts in the chapter: render_piece sets it
         base = item["pages"][0][1]
         self.scale = self.sw / base
         self.paths = [path for path, _, _ in item["pages"]]
@@ -621,9 +734,14 @@ class StripSegment:
             ktop = int(round(self.top[key]))
             small = cv2.resize(self._rows(ktop, min(self.strip_h, ktop + H)), (max(1, W // 12), max(1, H // 12)),
                                interpolation=cv2.INTER_AREA)
-            small = cv2.convertScaleAbs(cv2.GaussianBlur(small, (0, 0), 3), alpha=0.35)
+            small = cv2.convertScaleAbs(cv2.GaussianBlur(small, (0, 0), 3), alpha=self._bg_alpha)
             self._bg, self._bg_idx = cv2.resize(small, (W, H), interpolation=cv2.INTER_LINEAR), key
         bg = self._bg
+        if self.vbg is not None:  # a video behind the strip instead of the blurred sides
+            self.vbg.offset = self.video_offset
+            v = self.vbg.frame(t)
+            if v is not None:
+                bg = v
         if out is None:
             out = np.empty((H, W, 3), np.uint8)
         # backdrop around the strip, then the strip's rows copied straight from the pages
@@ -1072,7 +1190,7 @@ def _draw_frames(k, workers, shm_name, shape, yuv, timeline, free, filled, stop,
 # video or into parts (for a site's length limit), each with subtitles and a YouTube chapter list.
 # Each chapter fades in from black and out to black, so pieces join cleanly whenever they were made.
 
-PIECE_VERSION = 7  # bump when the drawing changes, so pieces made before are made again
+PIECE_VERSION = 9  # bump when the drawing changes, so pieces made before are made again
 
 
 def _stat(path):
@@ -1099,16 +1217,19 @@ def piece_signature(items, settings, encoder_args) -> str:
             content.append(["strip", [_stat(p) + [w, h] for p, w, h in it["pages"]],
                             [[sc["y0"], sc["y1"], bool(sc.get("enabled", True)),
                               _stat(sc["audio"]) if sc.get("audio") else None, sc.get("narration", "")]
-                             for sc in it["scenes"]], *(["trimmed"] if ends_out else []), *(["cut"] if cut else [])])
+                             for sc in it["scenes"]], *(["trimmed"] if ends_out else []), *(["cut"] if cut else []),
+                            *([_stat(it["backdrop"])] if it.get("backdrop") else [])])
         else:
             content.append(["scene", [_stat(p) for p in it["images"]],
                             _stat(it["audio"]) if it.get("audio") else None, it.get("narration", ""),
                             it.get("effect"), it.get("bubbled"),
-                            *([it["focus"]] if it.get("focus") else [])])  # pieces made before keep their names
+                            *([it["focus"]] if it.get("focus") else []),
+                            *([_stat(it["backdrop"])] if it.get("backdrop") else [])])  # pieces made before keep their names
     look = [frame_size(settings), int(settings["fps"]), float(settings["transition_seconds"]),
             float(settings["pad_seconds"]), float(settings["min_panel_seconds"]), scene_motion(settings),
-            settings.get("webtoon_video", "scroll"),
-            *(["fill"] if outpaint.fills_frame(settings) else [])]  # pieces made before keep their names
+            settings.get("webtoon_video", "scroll"), float(settings.get("backdrop_alpha", 0.85)),
+            *(["fill"] if outpaint.fills_frame(settings) else []),
+            *(["sharp-bg"] if settings.get("backdrop_style") == "sharp" else [])]  # pieces made before keep their names
     look += captions.signature(settings)  # (nothing when they're off: pieces made before stay the same)
     look += [[_stat(s["image"]), {k: v for k, v in s.items() if k != "image"}]
              for s in _overlay_specs(settings)]  # plugins' pictures over the frames (none: the same as before)
@@ -1142,6 +1263,8 @@ def render_piece(items, base: Path, settings, encoder_args, workers, progress=No
     fps = int(settings["fps"])
     tr = float(settings["transition_seconds"])
     timeline = _Timeline([segment(it, settings, W, H) for it in items], fps, tr, fade=round(tr * 0.5 * fps))
+    for seg, st in zip(timeline.segments, timeline.starts):
+        seg.video_offset = st  # a backdrop video plays continuously across the chapter
     n = round(timeline.frames * SAMPLE_RATE / fps)  # the narration runs exactly as long as the frames
     track = np.zeros(n, dtype=np.float32)
     subs, pages, style = [], [], captions.style_of(settings)

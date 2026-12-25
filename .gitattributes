@@ -5,6 +5,6 @@
 *.iss text eol=crlf
 # Linux scripts keep LF everywhere, or bash can't run them
 *.sh text eol=lf
-packaging/linux/AppRun text eol=lf
+studio-app/packaging/linux/AppRun text eol=lf
 *.ico binary
 *.png binary

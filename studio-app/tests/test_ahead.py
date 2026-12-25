@@ -25,7 +25,7 @@ def unwritten(data, pid):
 
 def main():  # (the video is drawn in several processes: they import this file, and mustn't run it)
     import numpy as np
-    data = data_folder({"voice": "af_heart", "llm_provider": "claude"})  # (the writer is an app-wide setting)
+    data = data_folder({"llm_provider": "claude"})  # (the writer is an app-wide setting)
     pid = make_project(data, "Ahead", chapters=4, settings=VIDEO)
     local = make_project(data, "Local", chapters=2, settings=VIDEO)
     stopped = make_project(data, "Stopped", chapters=4, settings=VIDEO)

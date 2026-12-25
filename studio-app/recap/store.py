@@ -11,12 +11,11 @@ import time
 import uuid
 from pathlib import Path
 
-from . import paths
+from . import paths, scenes
 
 ROOT = paths.APP           # the app's own folder (read-only when installed in Program Files)
 DATA_ROOT = paths.DATA     # settings, API keys, logs
 ADDONS_DIR = paths.ADDONS  # the optional downloads (text reading, character scan, Magi, ...)
-MODELS_DIR = paths.MODELS  # the Kokoro voice model
 log = logging.getLogger("recap.store")
 
 DEFAULT_SETTINGS = {
@@ -37,7 +36,7 @@ DEFAULT_SETTINGS = {
     # in its "first" five chapters to write or "all", and have the writer suggest names, then "review" them (it
     # waits) or "trust" them (added as suggested)
     "find_characters": True,
-    "characters_chapters": "first",
+    "characters_chapters": "every",
     "characters_review": "review",
     # and after it, a YouTube title and thumbnail (youtube.py), then the thumbnail redrawn by an image model
     "suggest_title": True,
@@ -80,24 +79,21 @@ DEFAULT_SETTINGS = {
     # narration prompt (see DEFAULT_PROMPT), a free-form note for the next run, and the language the
     # narration is written in (empty: English); pick a voice that speaks it in Settings → Voice
     "note": "",
-    "narration_language": "",
+    "narration_language": "Hindi",
     # how much the writer tells a chapter: "full" as it comes, "short" terser, "tight" the turns
     # and stakes only (script.LENGTH, asked for in the prompt; applies to chapters written after)
     "script_length": "full",
-    # voice: "kokoro" (on this computer), "kokoro_server" (a Kokoro-FastAPI server, its Docker image
-    # say), "edge" (Microsoft Edge's online voices), "elevenlabs", "coqui_xtts" (an XTTS-v2 clone
-    # of a voice sample, in this process — see xtts.py) or "chatterbox" (a newer clone or the
-    # built-in voice — see chatterbox.py; online_voices.py covers the rest)
-    "voice_provider": "kokoro",
-    "voice": "af_heart",             # Kokoro's
-    "kokoro_url": "http://localhost:8880",  # the Kokoro server's OpenAI-compatible address
-    "edge_voice": "en-US-AndrewNeural",
+    # voice: "chatterbox" (the default: a newer clone or the built-in voice, in this process — see
+    # chatterbox.py), "coqui_xtts" (an XTTS-v2 clone of a voice sample — xtts.py), "edge" (Microsoft
+    # Edge's online voices) or "elevenlabs" (online_voices.py covers the online ones)
+    "voice_provider": "chatterbox",
+    "edge_voice": "hi-IN-SwaraNeural",
     "elevenlabs_voice": "",          # a voice id from the key's voice list
     "elevenlabs_model": "eleven_multilingual_v2",
     "coqui_voice": "voice-sample-clean.wav",  # a voice sample's filename in data/xtts/voices
-    "coqui_language": "en",          # the XTTS language code the narration is read in
+    "coqui_language": "hi",          # the XTTS language code the narration is read in
     "chatterbox_voice": "(built-in voice)",  # a sample in data/xtts/voices, or the built-in voice
-    "chatterbox_language": "en",     # the Chatterbox language code the narration is read in
+    "chatterbox_language": "hi",     # the Chatterbox language code the narration is read in
     "speed": 1.0,
     # video
     "orientation": "landscape",      # "landscape" or "portrait"
@@ -148,6 +144,11 @@ DEFAULT_SETTINGS = {
     # chooses the fill: "lama" paints the surroundings, "blur" stretches the picture's own colours
     "expand_picks": {},
     "expand_fill": "lama",
+    # the sides behind a picture fitted inside the frame (Clip): "blur" is its zoomed, dimmed
+    # copy, "video" plays the project's backdrop file behind it instead (video.backdrop_file);
+    # backdrop_alpha is how bright the sides are, 0.05–1 — the blur or the video, dimmed alike
+    "backdrop_style": "blur",
+    "backdrop_alpha": 0.85,
     # a translated comic: put the English in the pictures in place of the original text (typeset.py)
     "typeset": False,
     # redraw the pictures in an anime look (anime.py, the optional AnimeGANv2 add-on): "" keeps them as
@@ -166,7 +167,7 @@ DEFAULT_SETTINGS = {
     # each with "Part N" at the top when shorts_label (video.make_shorts)
     "shorts": 0,
     "shorts_label": True,
-    # run text reading and the voice on the NVIDIA GPU when available (falls back to the CPU)
+    # run text reading on the NVIDIA GPU when available (falls back to the CPU)
     "use_gpu": True,
     "parallel_workers": 0,           # panels / lines worked on at once; 0 = automatic
     "video_encoder": "auto",         # "auto": NVIDIA's encoder when ffmpeg and the card have it, else the CPU; "cpu"
@@ -194,7 +195,7 @@ DEFAULT_SETTINGS = {
 GLOBAL_KEYS = {
     "llm_provider", "claude_model", "claude_code_model", "claude_code_workers", "antigravity_model",
     "antigravity_workers", "grok_model", "grok_workers", "ollama_url", "ollama_model", "use_vision", "panels_per_batch",
-    "temperature", "voice", "voice_provider", "kokoro_url", "edge_voice", "elevenlabs_voice", "elevenlabs_model", "speed",
+    "temperature", "voice_provider", "edge_voice", "elevenlabs_voice", "elevenlabs_model", "speed",
     "coqui_voice", "coqui_language", "chatterbox_voice", "chatterbox_language",
     "narration_language",
     "use_gpu", "parallel_workers", "use_magi", "ocr_english", "video_encoder", "video_workers",
@@ -208,8 +209,8 @@ GLOBAL_KEYS = {
 # App-wide until 0.1.1 (move_video_settings copies those choices into the projects).
 VIDEO_KEYS = (
     "orientation", "resolution", "fps", "video_style", "motion", "motion_focus", "remove_text", "trim_margins",
-    "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop", "tall_picks", "min_panel_seconds",
-    "intro_card", "panel_effect", "video_done",
+    "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop", "min_panel_seconds",
+    "webtoon_video", "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done",
     "pad_seconds", "transition_seconds", "video_split", "video_split_chapters", "video_split_hours", "editor_export",
     "editor_transition", "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font",
     "anime_style",
@@ -629,6 +630,7 @@ def load(pid: str) -> dict:
             data["chapters"].append({"id": "c0001", "name": "Chapter 1", "source": None})
             for x in data["pages"] + data["panels"]:
                 x["chapter"] = "c0001"
+    scenes.place_lines(data["panels"])
     return data
 
 
@@ -993,12 +995,12 @@ def _move_all(old: Path, new: Path):
 # ---- an installed copy from before the standard places (0.1.0 kept everything next to itself) ----
 
 def move_old_layout():
-    """Move an installed copy's data and models folders from beside the app to Windows' places (paths.py):
-    settings and keys to %APPDATA%, add-ons and models to %LOCALAPPDATA%, projects to the projects folder."""
-    old, old_models = ROOT / "data", ROOT / "models"
-    if not paths.INSTALLED or not (old.is_dir() or old_models.is_dir()):
+    """Move an installed copy's data folder from beside the app to Windows' places (paths.py):
+    settings and keys to %APPDATA%, add-ons to %LOCALAPPDATA%, projects to the projects folder."""
+    old = ROOT / "data"
+    if not paths.INSTALLED or not old.is_dir():
         return
-    log.info("moving %s and %s to the standard places", old, old_models)
+    log.info("moving %s to the standard places", old)
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
 
     def move(src: Path, dest: Path):
@@ -1034,15 +1036,5 @@ def move_old_layout():
         for d in (old / "projects", old):
             try:
                 d.rmdir()  # only if empty: anything that couldn't move stays
-            except OSError:
-                pass
-    if old_models.is_dir():
-        if not MODELS_DIR.exists():
-            move(old_models, MODELS_DIR)
-        else:
-            for f in old_models.iterdir():
-                move(f, MODELS_DIR / f.name)
-            try:
-                old_models.rmdir()
             except OSError:
                 pass

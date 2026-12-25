@@ -10,7 +10,6 @@ delete it, and it survives reinstalls, moves and failed app-side downloads.
 
 ```powershell
 tools\magi\install.bat                  # into a "magi" folder next to the Recap Studio folder
-tools\magi\install.bat --dir D:\magi    # anywhere you like
 tools\magi\install.bat --device cuda    # NVIDIA PyTorch build (default is CPU)
 ```
 
@@ -19,12 +18,6 @@ environment it creates (`<dir>\env`) is self-contained. The downloads are about 
 or 3 GB (NVIDIA) of PyTorch plus ~2 GB of models.
 
 The same thing from inside the app's checkout, using the app's own installer code:
-
-```powershell
-.venv\Scripts\python.exe -m recap.magi install --dir D:\magi --yes
-.venv\Scripts\python.exe -m recap.magi status
-.venv\Scripts\python.exe -m recap.magi remove
-```
 
 ## How the app finds it
 

@@ -403,7 +403,7 @@ def show_project_folder(pid: str):
 def storage():
     root = store.projects_root()
     return {"projects": str(root), "default": str(store.paths.DEFAULT_PROJECTS), "synced": store.paths.synced(root),
-            "data": str(store.DATA_ROOT), "models": str(store.MODELS_DIR), "addons": str(store.ADDONS_DIR),
+            "data": str(store.DATA_ROOT), "addons": str(store.ADDONS_DIR),
             "installed": store.paths.INSTALLED, "move": store.MOVE}
 
 
@@ -524,7 +524,15 @@ def update_global_settings(settings: dict = Body(...)):
 def update_settings(pid: str, settings: dict = Body(...)):
     """Per-project settings; app-wide keys sent here are saved to the global settings."""
     _project(pid)
+    if "tall_picks" in settings or "expand_picks" in settings:
+        # sent whole by a page opened before set_pick: its list may be old, and would undo newer crops
+        raise HTTPException(409, "This page is from before an update: refresh it, then set the crop again")
     clean = {k: v for k, v in settings.items() if k in store.DEFAULT_SETTINGS}
+    if "backdrop_alpha" in clean:  # a typed value isn't held to the input's max: keep it in range
+        try:
+            clean["backdrop_alpha"] = min(1.0, max(0.05, float(clean["backdrop_alpha"])))
+        except (TypeError, ValueError):
+            clean.pop("backdrop_alpha")
     for key in ("rules", "styles", "skip_steps"):
         if key in clean:
             if not isinstance(clean[key], list):
@@ -535,6 +543,25 @@ def update_settings(pid: str, settings: dict = Body(...)):
         store.update_global(shared)
     own = {k: v for k, v in clean.items() if k not in store.GLOBAL_KEYS}
     return store.update(pid, lambda p: p["settings"].update(own))
+
+
+@app.put("/api/projects/{pid}/picks")
+def set_pick(pid: str, file: str = Body(..., embed=True), tall: str | float | list | None = Body(None, embed=True),
+             expand: list | None = Body(None, embed=True)):
+    """The part one picture shows: its pick in tall_picks (tall) or in expand_picks (expand), or neither (back to
+    the project's setting). Only this picture's changes, whatever else the page asking knows of."""
+    _project(pid)
+
+    def apply(p):
+        if not any(x["file"] == file for x in p["panels"]):
+            raise HTTPException(404, "That picture isn't in the project any more: refresh the page")
+        for key, value in (("tall_picks", tall), ("expand_picks", expand)):
+            picks = p["settings"].get(key) or {}
+            picks.pop(file, None)
+            if value is not None and value != "auto":
+                picks[file] = value
+            p["settings"][key] = picks
+    return store.update(pid, apply)
 
 
 @app.get("/api/projects/{pid}/tall_panels")
@@ -897,6 +924,32 @@ def delete_chapter(pid: str, cid: str):
     return store.update(pid, apply)
 
 
+@app.post("/api/projects/{pid}/chapters/delete")
+def delete_chapters(pid: str, ids: list[str] = Body(..., embed=True)):
+    """The ticked chapters removed in one go: same as each one's Remove (pages, panels, voice
+    lines, rendered pieces), plus the drawn parts that kept pointing at their pictures."""
+    _project(pid)
+    _no_running_job(pid)
+
+    def apply(p):
+        gone = {cid for cid in ids if any(c["id"] == cid for c in p["chapters"])}
+        if not gone:
+            return {"deleted": 0}
+        _remove_chapter_files(p, gone)
+        files = {x["file"] for x in p["panels"] if x["chapter"] in gone}
+        p["chapters"] = [c for c in p["chapters"] if c["id"] not in gone]
+        p["pages"] = [x for x in p["pages"] if x["chapter"] not in gone]
+        p["panels"] = [x for x in p["panels"] if x["chapter"] not in gone]
+        for key in ("tall_picks", "expand_picks"):  # the deleted pictures' drawn parts
+            picks = p["settings"].get(key) or {}
+            for f in files:
+                picks.pop(f, None)
+        p["panels_rev"] = int(time.time())
+        return {"deleted": len(gone)}
+
+    return store.update(pid, apply)
+
+
 # ---- your own recorded voice-over, per chapter (see voiceover.py) ----
 
 @app.post("/api/projects/{pid}/chapters/{cid}/voiceover")
@@ -1011,6 +1064,53 @@ def reorder_music(pid: str, files: list[str] = Body(..., embed=True)):
     return store.update(pid, apply)
 
 
+# ---- backdrop video: a file looped behind the panels instead of the blurred sides (video.VideoBg) ----
+
+@app.get("/api/projects/{pid}/backdrop")
+def get_backdrop(pid: str):
+    """The video playing behind the project's panels, if one's chosen (its backdrop folder's file)."""
+    _project(pid)
+    f = video.backdrop_file(store.project_dir(pid))
+    return {"file": f.name if f else None}
+
+
+@app.post("/api/projects/{pid}/backdrop")
+async def set_backdrop(pid: str, file: UploadFile):
+    """Choose the video behind the panels (Video settings → Sides → A video file). One at a time."""
+    _project(pid)
+    name = os.path.basename(file.filename or "backdrop.mp4")
+    if Path(name).suffix.lower() not in video.BACKDROP_EXTS:
+        raise HTTPException(400, f"{name}: not a video this can play ({', '.join(video.BACKDROP_EXTS)})")
+    folder = store.project_dir(pid) / "backdrop"
+    folder.mkdir(exist_ok=True)
+    dest = folder / name
+    with open(dest.with_name(dest.name + ".part"), "wb") as out:
+        while chunk := await file.read(1 << 20):
+            out.write(chunk)
+    dest.with_name(dest.name + ".part").replace(dest)
+    cap = cv2.VideoCapture(str(dest))
+    ok = cap.isOpened() and bool(cap.read()[0])
+    cap.release()
+    if not ok:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, f"{name}: this video can't be played")
+    for old in folder.iterdir():  # one backdrop at a time: the new one replaces the old
+        if old != dest:
+            old.unlink(missing_ok=True)
+    return {"file": dest.name}
+
+
+@app.delete("/api/projects/{pid}/backdrop")
+def remove_backdrop(pid: str):
+    """Take the backdrop video away: the sides are the picture's blurred copy again."""
+    _project(pid)
+    folder = store.project_dir(pid) / "backdrop"
+    if folder.is_dir():
+        for f in folder.iterdir():
+            f.unlink(missing_ok=True)
+    return {"ok": True}
+
+
 @app.get("/api/addons/vosk")
 def vosk_status():
     return {**voiceover.DOWNLOAD.status(), "installed": voiceover.installed()}
@@ -1064,6 +1164,9 @@ def edit_panel(pid: str, panel_id: str, changes: dict = Body(...)):
     def apply(p):
         for panel in p["panels"]:
             if panel["id"] == panel_id:
+                if "narration" in changes:  # the scene's line, whichever of its pieces the page named
+                    panel = scenes.line_of(next(g for g in scenes.all_groups(p["panels"])
+                                                if any(x["id"] == panel_id for x in g)))
                 if "narration" in changes and changes["narration"] != panel["narration"]:
                     panel["narration"] = str(changes["narration"])
                     panel["audio"], panel["duration"] = None, 0.0  # (a recorded line too: it no longer matches)
@@ -1197,6 +1300,84 @@ def choose_panels(pid: str, ids: list[str] = Body(..., embed=True), enabled: boo
     return {"panels": store.update(pid, lambda p: copy.deepcopy(credits.choose(p, ids, enabled)))}
 
 
+@app.post("/api/projects/{pid}/panels/blank")
+def blank_panels(pid: str):
+    """The ids of enabled pieces whose picture is (almost) empty — gutter slivers, page edges and flat
+    gaps the cut left behind — for the scene list's Empty pieces filter."""
+    p = _project(pid)
+    d = store.project_dir(pid)
+    out = []
+    for x in p["panels"]:
+        if not x.get("enabled", True):
+            continue
+        gray = panels.imread_gray(d / "panels" / x["file"])
+        if gray is not None and panels.is_blank(gray):
+            out.append(x["id"])
+    return {"ids": out}
+
+
+@app.post("/api/projects/{pid}/panels/delete")
+def delete_panels(pid: str, ids: list[str] = Body(..., embed=True)):
+    """These pieces are deleted for good: their records, picture files and voices — one piece, a whole
+    scene's, or the Empty pieces scan's. A scene left headless starts over on its first surviving
+    piece (its tail can't just fall into the scene above). Detect the chapter's panels again to get
+    a piece back."""
+    _project(pid)
+    _no_running_job(pid)
+    dead = set(ids)
+    if not dead:
+        return {"deleted": 0}
+    d = store.project_dir(pid)
+
+    def apply(p):
+        gone = [x for x in p["panels"] if x["id"] in dead]
+        if not gone:
+            return {"deleted": 0}
+        # a joined piece follows whatever scene is above it: when its scene's head is deleted its first
+        # survivor becomes a head of its own, with its line to be written again
+        broken = set()
+        keep = []
+        for x in p["panels"]:
+            if x["id"] in dead:
+                if not x.get("joined"):
+                    broken.add(x["chapter"])
+                continue
+            if x.get("joined") and x["chapter"] in broken:
+                x["joined"] = False
+                if not (x.get("narration") or "").strip() and not x.get("audio"):
+                    x["script_done"] = False
+            if not x.get("joined"):
+                broken.discard(x["chapter"])
+            keep.append(x)
+        # the files go too — but a survivor's merge record can still name a voice to undo with
+        live_audio = {x["audio"] for x in keep if x.get("audio")} | {
+            r["audio"] for x in keep for m in x.get("merges") or []
+            for r in (m.get("above"), m.get("below"), m.get("head")) if r and r.get("audio")}
+        for x in gone:
+            (d / "panels" / x["file"]).unlink(missing_ok=True)
+            if x.get("replaced"):
+                (d / "replaced" / x["replaced"]).unlink(missing_ok=True)
+            for m in x.get("merges") or []:
+                for k in ("top_file", "below_file"):
+                    (d / "merged" / m[k]).unlink(missing_ok=True)
+                for r in (m.get("above"), m.get("below"), m.get("head")):
+                    if r and r.get("audio") and r["audio"] not in live_audio:
+                        (d / "audio" / r["audio"]).unlink(missing_ok=True)
+            if x.get("audio") and x["audio"] not in live_audio:
+                (d / "audio" / x["audio"]).unlink(missing_ok=True)
+        files = {x["file"] for x in gone}
+        for key in ("tall_picks", "expand_picks"):
+            picks = p["settings"].get(key)
+            if picks:
+                for f in files:
+                    picks.pop(f, None)
+        p["panels"] = keep
+        p["panels_rev"] = int(time.time())
+        return {"deleted": len(gone)}
+
+    return store.update(pid, apply)
+
+
 def _joined_voice(d, head, panel):
     """Two scenes' voices as one file, for joining them when both are voiced in the same format: the
     merged line keeps its voice instead of being made again. (name, seconds) or None."""
@@ -1243,19 +1424,26 @@ def join_panel(pid: str, panel_id: str, joined: bool = Body(..., embed=True),
 
     def apply(p):
         enabled = [x for x in p["panels"] if x.get("enabled", True)]
-        i = next((k for k, x in enumerate(enabled) if x["id"] == panel_id), None)
-        if i is None:
+        scene = next((g for g in scenes.all_groups(p["panels"]) if any(x["id"] == panel_id for x in g)), None)
+        if scene is None:
             raise HTTPException(404, "Panel not found")
-        panel = enabled[i]
+        panel = next(x for x in scene if x["id"] == panel_id)
         if joined:
+            panel = next((x for x in scene if x.get("enabled", True)), None)  # its line's piece (place_lines)
+            if panel is None:
+                raise HTTPException(400, "This scene is left out of the video: use one of its pieces first")
+            i = next(k for k, x in enumerate(enabled) if x is panel)
             if i == 0 or enabled[i - 1]["chapter"] != panel["chapter"]:
                 raise HTTPException(400, "The first scene of a chapter can't be joined to the one above")
-            head = next(x for x in reversed(enabled[:i]) if not x.get("joined"))
+            head = scenes.head_of(p["panels"], enabled[i - 1])
             _take_narration(head, panel, d, voice)
+            scenes.join_up(p["panels"], enabled[i - 1], panel)
         elif panel.get("joined"):
-            # a new scene: it needs its own narration, which Run all will write
-            panel["joined"], panel["narration"], panel["script_done"] = False, "", False
-            panel["audio"], panel["duration"] = None, 0.0
+            panel["joined"] = False
+            if any(x.get("enabled", True) for x in scene[:scene.index(panel)]):
+                # a new scene: it needs its own narration, which Run all will write
+                panel["narration"], panel["script_done"] = "", False
+                panel["audio"], panel["duration"] = None, 0.0
     return store.update(pid, apply)
 
 
@@ -1382,6 +1570,68 @@ def restore_picture(pid: str, panel_id: str):
     return store.update(pid, apply)
 
 
+@app.post("/api/projects/{pid}/panels/{panel_id}/erase")
+def erase_panel_boxes(pid: str, panel_id: str, boxes: list = Body(..., embed=True)):
+    """The text inside boxes drawn on this piece's picture painted out: whatever in the box isn't the
+    box's own colour (the letters, a bubble's edge) is filled with that colour — a bubble is left clean
+    and empty, everything outside the box untouched. The picture as it was is kept in replaced/ (the
+    piece's Put the old picture back undoes it)."""
+    p = _project(pid)
+    _no_running_job(pid)
+    panel = next((x for x in p["panels"] if x["id"] == panel_id), None)
+    if panel is None:
+        raise HTTPException(404, "Panel not found")
+    pages = [x for x in p["pages"] if x["chapter"] == panel["chapter"]]
+    if pipeline._scrolls(p["settings"], pages):
+        raise HTTPException(400, "This chapter's video scrolls down the whole strip, so a piece's own "
+                                 "picture isn't what it shows — erase on the page before Detect panels instead")
+    rects = []
+    for b in boxes or []:
+        if isinstance(b, (list, tuple)) and len(b) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in b):
+            l, t, r, bb = [min(1.0, max(0.0, float(v))) for v in b]
+            if r - l > 0.005 and bb - t > 0.005:
+                rects.append((l, t, r, bb))
+    if not rects:
+        raise HTTPException(400, "Draw a box over the text first")
+    d = store.project_dir(pid)
+    path = d / "panels" / panel["file"]
+    img = panels.imread(path)
+    if img is None:
+        raise HTTPException(404, "That picture's file is gone — detect this chapter's panels again")
+    keep = d / "replaced"
+    keep.mkdir(exist_ok=True)
+    backup = keep / f"{panel['id']}_{int(time.time())}{path.suffix}"
+    backup.write_bytes(path.read_bytes())
+    h, w = img.shape[:2]
+    erased = 0
+    for l, t, r, bb in rects:
+        x0, y0, x1, y1 = round(l * w), round(t * h), round(r * w), round(bb * h)
+        region = img[y0:y1, x0:x1]
+        if not region.size:
+            continue
+        bg = np.median(region.reshape(-1, 3), axis=0)  # the box's own colour: the bubble's or caption's inside
+        mask = (np.abs(region.astype(np.int16) - bg).max(axis=2) >= 40).astype(np.uint8)
+        if not mask.any():
+            continue
+        mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=2)
+        region[mask > 0] = bg.astype(np.uint8)
+        erased += 1
+    if not erased:
+        backup.unlink(missing_ok=True)
+        raise HTTPException(400, "Nothing to erase in that box — it all reads as one colour")
+    panels.imwrite(path, img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+
+    def apply(proj):
+        for x in proj["panels"]:
+            if x["id"] == panel_id:
+                x["replaced"] = backup.name  # the picture it had, kept for Put the old picture back
+                proj["panels_rev"] = int(time.time())
+                return x
+        raise HTTPException(404, "Panel not found")
+
+    return store.update(pid, apply)
+
+
 @app.post("/api/projects/{pid}/panels/join-small")
 def join_small_panels(pid: str, max_frac: float = Body(0.6, embed=True),
                       chapter: str | None = Body(None, embed=True)):
@@ -1399,9 +1649,11 @@ def join_small_panels(pid: str, max_frac: float = Body(0.6, embed=True),
         by_id = {x["id"]: x for x in p["panels"]}
         joined = 0
         # scenes, chapter by chapter; a scene's size is its pieces stacked (scenes.stack)
-        heads = [i for i, x in enumerate(enabled) if not x.get("joined")]
+        firsts = {g[0]["id"] for g in scenes.groups(p["panels"])}
+        heads = [i for i, x in enumerate(enabled) if x["id"] in firsts]
+        taken = set()
         for k, i in enumerate(heads):
-            if enabled[i].get("joined"):
+            if enabled[i]["id"] in taken:
                 continue  # a small scene before it already took this one in
             group = enabled[i:heads[k + 1] if k + 1 < len(heads) else len(enabled)]
             dims = []
@@ -1414,12 +1666,16 @@ def join_small_panels(pid: str, max_frac: float = Body(0.6, embed=True),
                 if sum(h for h, _ in dims) < max_frac * max(w for _, w in dims):
                     same_before = i and enabled[i - 1]["chapter"] == group[0]["chapter"]
                     if same_before:
-                        head = next(x for x in reversed(enabled[:i]) if not x.get("joined"))
+                        head = scenes.head_of(p["panels"], enabled[i - 1])
                         _take_narration(by_id[head["id"]], group[0], d, voice=True)
+                        scenes.join_up(p["panels"], enabled[i - 1], group[0])
                         joined += 1
                     elif k + 1 < len(heads) and enabled[heads[k + 1]]["chapter"] == group[0]["chapter"]:
                         # a chapter's first scene can't join the one above: it takes the scene after it
-                        _take_narration(group[0], by_id[enabled[heads[k + 1]]["id"]], d, voice=True)
+                        after = by_id[enabled[heads[k + 1]]["id"]]
+                        _take_narration(group[0], after, d, voice=True)
+                        scenes.join_up(p["panels"], group[-1], after)
+                        taken.add(after["id"])
                         joined += 1
         return {"joined": joined}
 
@@ -1526,8 +1782,7 @@ def merge_panel(pid: str, panel_id: str):
         if b.get("speakers"):
             a["speakers"] = (a.get("speakers") or []) + b["speakers"]
         if (b.get("narration") or "").strip():  # it headed a scene: the scene's head takes the line
-            head = a if not a.get("joined") else next(
-                x for x in reversed(panels_[:panels_.index(a)]) if not x.get("joined"))
+            head = scenes.head_of(panels_, a)
             a["merges"][-1]["head"] = {"id": head["id"], **{k: head.get(k)
                                        for k in ("narration", "script_done", "audio", "duration",
                                                  "audio_source", "voice_match")}}
@@ -1618,7 +1873,12 @@ def run(pid: str, steps: list[str] = Body(..., embed=True),
     (pipeline.run_video), kept out of the real output. preview_seconds caps it to the first so-many seconds;
     preview_audio voices the capped lines and keeps the sound on. options: more keys a step reads from the job's
     options (the trailer's variant)."""
-    _project(pid)
+    p = _project(pid)
+    if only and "script" in steps:  # a scene named by a piece left out: its first piece used stands for it
+        named = set(only)
+        only = only + [u["id"] for g in scenes.all_groups(p["panels"]) if any(x["id"] in named for x in g)
+                       and not any(x["id"] in named and x.get("enabled", True) for x in g)
+                       for u in [next((x for x in g if x.get("enabled", True)), None)] if u]
     current = pipeline.latest_for(pid)
     if current and current["status"] in pipeline.ACTIVE:
         if pipeline.ask_waiting(current, steps, chapters):
@@ -1663,20 +1923,9 @@ def resume(job_id: str):
 
 # ---- environment -----------------------------------------------------------
 
-def kokoro_server_status() -> dict:
-    """Whether the Kokoro server answers, and its voices; checked only when it's the voice service."""
-    if store.global_settings().get("voice_provider") != "kokoro_server":
-        return {"reachable": None, "voices": []}
-    try:
-        voices = online_voices.kokoro_server_voices(store.global_settings().get("kokoro_url"))
-    except online_voices.Problem:
-        return {"reachable": False, "voices": []}
-    return {"reachable": True, "voices": voices}
-
-
 def coqui_status() -> dict:
     """Whether XTTS can voice here, and its voice samples; checked only when it's the voice."""
-    if store.global_settings().get("voice_provider") != "coqui_xtts":
+    if tts.provider_of(store.global_settings()) != "coqui_xtts":
         return {"reachable": None, "voices": []}
     if not xtts.installed():
         return {"reachable": False, "voices": []}
@@ -1685,7 +1934,7 @@ def coqui_status() -> dict:
 
 def chatterbox_status() -> dict:
     """Whether Chatterbox can voice here, its voices, and its model; checked only when it's the voice."""
-    if store.global_settings().get("voice_provider") != "chatterbox":
+    if tts.provider_of(store.global_settings()) != "chatterbox":
         return {"reachable": None, "voices": []}
     if not chatterbox.installed():
         return {"reachable": False, "voices": []}
@@ -1708,9 +1957,6 @@ def status(ollama_url: str = "http://localhost:11434"):
         "server": system.SERVER,  # (on the network behind a login: no folders to show, no phone page)
         "ollama_models": models,
         "ollama_error": ollama_err,
-        "tts_ready": tts.available(),
-        "voices": tts.voices() if tts.available() else [],
-        "kokoro_server": kokoro_server_status(),
         "coqui_xtts": coqui_status(),
         "chatterbox": chatterbox_status(),
         "ffmpeg": video.find_ffmpeg() is not None,
@@ -1723,7 +1969,6 @@ def status(ollama_url: str = "http://localhost:11434"):
         "ocr_english": ocr.ENGLISH.installed(),
         # devices are what the loaded engines run on ("" until first used)
         "gpu": {"available": gpu.available(), "card": gpu.nvidia_card(),
-                "voice": tts.device if tts._engine is not None else "",
                 "ocr": ocr.device if ocr._engine is not None else "",
                 "addon": gpu.addon_status()},  # GPU support, the download (Settings → Video → Performance)
         "claude": {**claude.key_status(),
@@ -1766,36 +2011,13 @@ def gpu_addon_remove():  # (in use, it's only marked removed: the next start del
 
 # ---- English text-reading model: downloaded on request (never shipped) ----
 
-# ---- the voice model (Kokoro): fetched by setup.ps1, or here when it's missing ----
-
 SAMPLE_TEXT = ("Previously, a shy new designer moved into the company house, and nothing went quite the way "
                "she had planned.")
 SAMPLE_TEXT_HI = ("पिछली बार, गाँव की एक छोटी-सी गली में एक नन्हा लड़का खुद को दुनिया का सबसे बड़ा "
                   "जादूगर समझ रहा था।")
 
 
-@app.get("/api/addons/voice")
-def voice_status():
-    return {**tts.DOWNLOAD.status(), "installed": tts.available()}
-
-
-@app.post("/api/addons/voice/install")
-def voice_install():
-    if not tts.available():
-        try:
-            tts.DOWNLOAD.start()
-        except ValueError as e:
-            raise HTTPException(409, str(e))
-    return voice_status()
-
-
-@app.post("/api/addons/voice/cancel")
-def voice_cancel():
-    tts.DOWNLOAD.cancel()
-    return voice_status()
-
-
-# ---- the Chatterbox model (cloned voices): downloaded on request, like the voice model ----
+# ---- the Chatterbox model (cloned voices): downloaded on request ----
 
 @app.get("/api/addons/chatterbox")
 def chatterbox_addon_status():
@@ -1826,33 +2048,54 @@ def chatterbox_addon_remove():
         raise HTTPException(409, str(e))
 
 
+# ---- the chatterbox-tts package itself: wheels downloaded on request (never shipped) ----
+
+@app.get("/api/addons/chatterbox-pkg")
+def chatterbox_pkg_status():
+    return chatterbox.pkg_status()
+
+
+@app.post("/api/addons/chatterbox-pkg/install")
+def chatterbox_pkg_install():
+    try:
+        return chatterbox.pkg_install()
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/addons/chatterbox-pkg/cancel")
+def chatterbox_pkg_cancel():
+    chatterbox.PKG.cancel()
+    return chatterbox.pkg_status()
+
+
+@app.delete("/api/addons/chatterbox-pkg")
+def chatterbox_pkg_remove():  # (in use, it's only marked removed: the next start deletes it)
+    try:
+        return chatterbox.pkg_remove()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.post("/api/voice/sample")
-def voice_sample(voice: str = Body(...), speed: float = Body(1.0), provider: str = Body("kokoro"),
+def voice_sample(voice: str = Body(...), speed: float = Body(1.0), provider: str = Body("chatterbox"),
                  model: str = Body("")):
     """A short spoken sample, for choosing a voice (an ElevenLabs sample uses about 110 characters of its plan)."""
     speed = max(0.5, min(2.0, speed))
     try:
         if provider == "edge":
-            samples = online_voices.edge_speak(SAMPLE_TEXT, voice, speed)
-        elif provider == "kokoro_server":
-            samples = online_voices.kokoro_server_speak(SAMPLE_TEXT, voice,
-                                                        store.global_settings().get("kokoro_url"), speed)
+            samples = online_voices.edge_speak(SAMPLE_TEXT_HI if voice.startswith("hi-") else SAMPLE_TEXT,
+                                               voice, speed)
         elif provider == "elevenlabs":
             samples = online_voices.eleven_speak(SAMPLE_TEXT, voice, model, speed)
         elif provider == "coqui_xtts":
             language = store.global_settings().get("coqui_language", "en")
             samples = xtts.speak(SAMPLE_TEXT_HI if language == "hi" else SAMPLE_TEXT,
                                  voice, speed, language)
-        elif provider == "chatterbox":
+        else:  # chatterbox, the default
             language = store.global_settings().get("chatterbox_language", "en")
             samples = chatterbox.speak(SAMPLE_TEXT_HI if language == "hi" else SAMPLE_TEXT,
                                        voice, speed, language)
-        else:
-            if not tts.available():
-                raise HTTPException(409, "The voice model isn't downloaded yet")
-            if voice not in tts.voices():
-                raise HTTPException(400, "Unknown voice")
-            samples = tts.synthesize(SAMPLE_TEXT, voice, speed, use_gpu=store.global_settings().get("use_gpu", True))
     except online_voices.Problem as e:
         raise HTTPException(502, str(e))
     buf = io.BytesIO()
@@ -1860,17 +2103,7 @@ def voice_sample(voice: str = Body(...), speed: float = Body(1.0), provider: str
     return Response(buf.getvalue(), media_type="audio/wav")
 
 
-# ---- online voices: a Kokoro server you run, Microsoft Edge's (free), ElevenLabs (paid, key stored
-# only on this PC) ----
-
-@app.get("/api/voices/kokoro_server")
-def kokoro_server_voice_list(url: str = ""):
-    """The voices of the Kokoro server at url (the saved one when empty)."""
-    try:
-        return {"voices": online_voices.kokoro_server_voices(url or store.global_settings().get("kokoro_url"))}
-    except online_voices.Problem as e:
-        raise HTTPException(502, str(e))
-
+# ---- online voices: Microsoft Edge's (free), ElevenLabs (paid, key stored only on this PC) ----
 
 @app.get("/api/voices/coqui_xtts")
 def coqui_voice_list():
@@ -2427,13 +2660,14 @@ def scan_add(pid: str, gid: str, name: str = Body("", embed=True), gender: str =
              description: str = Body("", embed=True), character: str | None = Body(None, embed=True),
              look: str | None = Body(None, embed=True), new_look: bool = Body(False, embed=True),
              aliases: str = Body("", embed=True), unnamed: bool = Body(False, embed=True),
-             rename: bool = Body(False, embed=True)):
+             rename: bool = Body(False, embed=True), pictures: list[str] | None = Body(None, embed=True)):
     """Make a scanned group a character, or add it to an existing one: to the character itself, to one
     of its other looks (look), or as a new look (new_look, named `name`, noted with `description`).
-    The group's best views become its pictures. `unnamed`: the story hasn't given their name yet, so `name`
+    The views ticked (pictures: their files) become its pictures; without pictures, the best few. `unnamed`: the story hasn't given their name yet, so `name`
     is their role ("the Director"), which the narrator uses as the story does. `rename`, with `character`
     and a `name`: the story has named them now; the old name (the role) becomes another name."""
-    return _add_group(pid, gid, name, gender, description, character, look, new_look, aliases, unnamed, rename)
+    return _add_group(pid, gid, name, gender, description, character, look, new_look, aliases, unnamed, rename,
+                      pictures)
 
 
 @app.post("/api/projects/{pid}/scan/add-named")
@@ -2441,7 +2675,8 @@ def scan_add_named(pid: str, items: list[dict] = Body(..., embed=True)):
     """Add several groups at once (Add all suggested): items [{"group", "name", "gender", "aliases",
     "description"}], biggest group first. A group whose name is already on the list (as a name or another
     name), or whose other names include a listed name, or named like an item before it, is added to that
-    character; the others become new characters. Items without a name are skipped."""
+    character; the others become new characters. Items without a name are skipped. An item's "pictures" are
+    the views ticked, as in scan_add."""
     for it in items:
         p = _project(pid)
         g = next((g for g in (p.get("scan") or {}).get("groups", []) if g["id"] == it.get("group")), None)
@@ -2456,12 +2691,13 @@ def scan_add_named(pid: str, items: list[dict] = Body(..., embed=True)):
         named = {(c.get("name") or "").strip().lower(): c["id"] for c in p["characters"]}
         cid = known.get(name.lower()) or next((named[a.lower()] for a in aliases if a.lower() in named), None)
         _add_group(pid, g["id"], name, it.get("gender") or "", it.get("description") or "", cid,
-                   aliases=", ".join(([name] if cid else []) + aliases), unnamed=bool(it.get("unnamed")) and not cid)
+                   aliases=", ".join(([name] if cid else []) + aliases), unnamed=bool(it.get("unnamed")) and not cid,
+                   pictures=it.get("pictures"))
     return _project(pid)
 
 
 def _add_group(pid, gid, name="", gender="", description="", character=None, look=None, new_look=False, aliases="",
-               unnamed=False, rename=False):
+               unnamed=False, rename=False, pictures=None):
     p = _project(pid)
     g = _scan_group(p, gid)
     lid = None
@@ -2511,7 +2747,8 @@ def _add_group(pid, gid, name="", gender="", description="", character=None, loo
             "id": cid, "name": name.strip(), "gender": gender.strip(), "aliases": aliases.strip(),
             "description": description.strip(), "pictures": [], "looks": [], "unnamed": bool(unnamed)}))
     by_id = {x["id"]: x for x in p["panels"]}
-    for snap in g["snapshots"][:4]:  # full-resolution crops of the views shown for review
+    snaps = g["snapshots"][:4] if pictures is None else [s for s in g["snapshots"] if s["file"] in pictures]
+    for snap in snaps:  # full-resolution crops of the views shown for review
         x = by_id.get(snap["piece"])
         img = panels.imread(store.project_dir(pid) / "panels" / x["file"]) if x else None
         if img is not None:
@@ -2793,8 +3030,10 @@ def preview_effect(pid: str, effect: str = Body("", embed=True)):
     panel = next((x for x in p["panels"] if x.get("enabled", True)), None)
     if not panel:
         raise HTTPException(400, "There are no panels to preview on yet")
-    name = video.preview_effect(store.project_dir(pid) / "panels" / panel["file"], p["settings"], effect,
-                                store.project_dir(pid) / "output")
+    s = p["settings"]
+    bk = video.backdrop_file(store.project_dir(pid)) if s.get("backdrop_style") == "video" else None
+    name = video.preview_effect(store.project_dir(pid) / "panels" / panel["file"], s, effect,
+                                store.project_dir(pid) / "output", backdrop=bk)
     return {"file": f"output/{name}"}
 
 

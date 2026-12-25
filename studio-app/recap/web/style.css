@@ -635,6 +635,10 @@ dialog.ai-dialog { width: min(1180px, 96vw); }
 .card .pieces .piece-on .unmerge { display: table; margin: 4px auto 2px; }
 .card .pieces .piece-on:hover .piece-out, .card .pieces .piece-out:focus-visible,
 .card .pieces .piece-on:hover .piece-rot, .card .pieces .piece-rot:focus-visible { opacity: 1; }
+.card .pieces .piece-del { position: absolute; top: 4px; right: 4px; font-size: 11px; padding: 1px 7px;
+  color: var(--danger); opacity: 0; transition: opacity .15s; }
+.card .pieces .piece-on:hover .piece-del, .card .pieces .piece-del:focus-visible { opacity: 1; }
+.card .pieces .piece-off .piece-del { opacity: 1; }
 .card .pieces .piece-off { position: relative; outline: 2px dashed var(--danger); outline-offset: -2px; }
 .card .pieces .piece-off img { opacity: .3; filter: grayscale(1); }
 .card .pieces .piece-tag { position: absolute; top: 4px; left: 4px; font-size: 11px; line-height: 1.4; padding: 0 5px;
@@ -959,6 +963,18 @@ label.button-like:hover { border-color: var(--accent); }
 .review-card .snaps { display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; overflow: visible; }
 .review-card .snaps img { height: 108px; width: auto; max-width: 115px; object-fit: cover; border-radius: 6px; }
 .review-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.snap { position: relative; flex: none; line-height: 0; border-radius: 6px; }
+.snap.on { outline: 3px solid var(--accent); }
+.snap input { position: absolute; top: 5px; left: 5px; width: 20px; height: 20px; margin: 0; cursor: pointer; accent-color: var(--accent); }
+.snap-note { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; }
+.done-list { font-size: 13px; }
+.done-list[open] { max-height: 24vh; overflow: auto; }
+.done-list summary { cursor: pointer; }
+.done-strip { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-left: 10px; vertical-align: middle; }
+.done-strip img { width: 24px; height: 24px; object-fit: cover; border-radius: 4px; }
+.done-strip img.ignored { opacity: .4; }
+.done-list[open] .done-strip { display: none; }
+.done-list .done-row { margin-top: 4px; }
 .review-meta { font-size: 13px; }
 .suggested { border-radius: 8px; border-left-width: 3px; background: var(--accent-soft); }
 .review-fields { grid-template-columns: minmax(0, 1fr) 130px; }
@@ -1120,6 +1136,7 @@ body.script-mode .stage-col { padding-top: 22px; }
 .say-head { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
 .say-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 10px; }
 .say-text { white-space: pre-wrap; max-height: 9em; overflow: auto; }
+textarea.say-text { width: 100%; min-width: 0; resize: vertical; }
 .say-note { font-size: 12px; }
 /* the inspector at the Script stage: this scene */
 .scene-inspector { display: flex; flex-direction: column; }

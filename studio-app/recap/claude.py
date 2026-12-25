@@ -263,6 +263,10 @@ def _content(chapter: str, pieces: list[dict], context: str, fixed: list[dict] |
             f"Piece {i}'s text, translated into English: {json.dumps(text)}" if text and p.get("translated")
             else f"Text read from piece {i} (OCR, may contain errors): {json.dumps(text)}" if text
             else f"No text was read from piece {i}.")})
+        for said in p.get("beside") or []:
+            blocks.append({"type": "text", "text": (
+                f"Also said right by piece {i}, in a bubble or caption whose picture the video leaves out (part of "
+                f"the story, so tell it with piece {i}): {json.dumps(said)}")})
         if p.get("speakers"):
             blocks.append({"type": "text", "text": f"Speaker guesses for piece {i}: {p['speakers']}"})
     if fixed is None:

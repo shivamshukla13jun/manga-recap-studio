@@ -17,7 +17,8 @@ data = data_folder()
 port = free_port()
 base = f"http://127.0.0.1:{port}"
 pid = make_project(data, "Long one", panels=40, settings={"resolution": 360, "fps": 10, "video_style": "stills",
-                                                          "transition_seconds": 0.0, "layout": "pages", "shorts": 0})
+                                                          "transition_seconds": 0.0, "layout": "pages", "shorts": 0,
+                                                          "intro_card": False})
 plugin = data / "plugins" / "hello"
 plugin.mkdir(parents=True)
 (plugin / "plugin.json").write_text('{"id": "hello", "name": "Hello", "version": "1", "api": 1}', encoding="utf-8")

@@ -7,9 +7,9 @@ from helpers import App, check, data_folder, done, make_project, until
 
 
 def main():  # (the video is drawn in several processes: they import this file, and mustn't run it)
-    data = data_folder({"voice": "af_heart"})
+    data = data_folder()
     VIDEO = {"resolution": 360, "fps": 10, "video_style": "stills", "orientation": "landscape", "transition_seconds": 0.0,
-             "layout": "pages", "shorts": 0, "captions": False, "background_music": False}
+             "layout": "pages", "shorts": 0, "captions": False, "background_music": False, "intro_card": False}
     pid = make_project(data, "Paused", chapters=3, settings=VIDEO)
     app = App(data)
     store, pipeline = app.store, app.pipeline
