@@ -26,7 +26,6 @@ DEFAULTS = {
     "script:api": 45.0,   # per chapter, an online writer (Claude Opus averaged 45 s)
     "script:ollama": 4.0,  # per scene, a local model
     "audio:chatterbox": 2.1,  # per narration line, one at a time on the CPU (a guess until it has run)
-    "audio:coqui_xtts": 2.1,  # the same
     "audio:edge": 0.3,    # per line, 4 at a time over the internet (Microsoft Edge's voices: 8 lines in 1.9-2.4 s)
     "audio:elevenlabs": 1.2,  # a guess (2 at a time); replaced by this computer's own once it has run
     "editors:resolve": 0.045,  # per scene, its pictures saved for DaVinci Resolve (186 scenes at 1080p in 7.6 s)
@@ -35,6 +34,7 @@ DEFAULTS = {
     "names": 2.2,         # per scan group, suggesting names (Claude Opus 5.5: 30 groups in 65 s)
     "title": 45.0,        # a YouTube title and thumbnail: one request (a guess until it has run)
     "translate": 40.0,    # per chapter, a raw comic's text translated (a guess until it has run)
+    "voicecheck": 0.4,    # per narration line listened to (Vosk on the CPU; a line made again costs a voice line)
     "enhance": 12.0,      # per picture styled or cleaned for the video (anime.py, on the CPU:
                           # the cleanup model upscales 2x, so a bigger picture takes longer)
 }
@@ -48,7 +48,7 @@ LINES_PER_PANEL, CHARS_PER_LINE = 0.32, 179
 # a shorter telling (script.LENGTH) writes fewer lines; applies to chapters still to be written
 LENGTH_LINES = {"short": 0.6, "tight": 0.4}
 UNITS = {"panels": "page", "ocr": "panel", "translate": "chapter", "scan": "panel", "characters": "panel",
-         "title": "request", "audio": "narration line", "video": "frame", "enhance": "picture"}
+         "title": "request", "audio": "narration line", "voicecheck": "narration line", "video": "frame", "enhance": "picture"}
 
 
 def _speeds() -> dict:
@@ -176,6 +176,15 @@ def work(step: str, project: dict, chapters: list[str] | None, missing: bool,
         if scripted:
             lines += sum(LINES_PER_PANEL * n * LENGTH_LINES.get(s.get("script_length"), 1.0)
                          for n in _unscripted(project, chosen).values())
+        return lines, "narration line"
+    if step == "voicecheck":  # each voiced line not yet listened to as it is now (pipeline.run_voicecheck)
+        lines = 0
+        for g in scenes.all_groups(project["panels"]):
+            if g[0]["chapter"] in chosen and any(x.get("enabled", True) for x in g):
+                h = scenes.line_of(g)
+                if (h.get("narration") or "").strip() and (pipeline.audio_done(h, d) or scripted) and not (
+                        missing and pipeline.voice_checked(h)) and h.get("audio_source") != "recording":
+                    lines += 1
         return lines, "narration line"
     if step == "enhance":  # the pictures the video shows, made before it (pipeline.run_enhance)
         style = s.get("anime_style")

@@ -10,7 +10,11 @@ On Linux, an installed copy is the AppImage (INSTALLED inside it; its own folder
   ~/.local/share/recap-studio   DATA and the add-ons ($XDG_DATA_HOME)
   ~/Documents/Recap Studio      projects (the XDG Documents folder, as xdg-user-dir finds it)
 A portable copy, or one run from source, keeps everything next to itself: data and data\\projects.
-RECAP_DATA puts the data, add-ons and projects in that folder instead (testing)."""
+RECAP_DATA puts the data, add-ons and projects in that folder instead (testing).
+
+VOICES, the voice samples Chatterbox clones, is kept apart from all of that so a fresh copy of the app finds the
+same ones: next to the app's folder when run from source (..\\voices), Documents\\Recap Studio\\voices for an
+installed copy; RECAP_VOICES puts it anywhere."""
 import ctypes
 import os
 import uuid
@@ -82,6 +86,14 @@ elif INSTALLED:
 else:
     DATA = APP / "data"
     ADDONS, DEFAULT_PROJECTS = DATA / "addons", DATA / "projects"
+if os.environ.get("RECAP_VOICES"):
+    VOICES = Path(os.environ["RECAP_VOICES"])
+elif os.environ.get("RECAP_DATA"):
+    VOICES = DATA / "voices"
+elif INSTALLED:
+    VOICES = documents() / NAME / "voices"
+else:
+    VOICES = APP.parent / "voices"
 
 
 def synced(folder: Path) -> str | None:

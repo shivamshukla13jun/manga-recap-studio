@@ -110,8 +110,7 @@ def voice(folder: Path, s: dict, text: str) -> Path | None:
     if not text:
         return None
     key = [text, s.get("voice_provider"), s.get("edge_voice"), s.get("elevenlabs_voice"),
-           s.get("elevenlabs_model"), s.get("coqui_voice"), s.get("coqui_language"),
-           s.get("chatterbox_voice"), s.get("chatterbox_language"), s.get("speed"),
+           s.get("elevenlabs_model"), s.get("chatterbox_voice"), s.get("chatterbox_language"), s.get("speed"),
            s.get("narration_language")]
     path = folder / (hashlib.sha1(json.dumps(key).encode()).hexdigest()[:16] + ".wav")
     if not path.exists():

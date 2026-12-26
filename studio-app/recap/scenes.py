@@ -16,7 +16,7 @@ def groups(panels: list[dict]) -> list[list[dict]]:
     return [g for g in used if g]
 
 
-LINE = ("narration", "script_done", "audio", "duration", "audio_source", "voice_match", "audio_rev")
+LINE = ("narration", "script_done", "audio", "duration", "audio_source", "voice_match", "audio_rev", "voice_check")
 
 
 def place_lines(panels: list[dict]) -> None:

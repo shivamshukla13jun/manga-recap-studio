@@ -124,6 +124,7 @@
             <button role="menuitem" id="step-characters" data-label="Characters" hidden title="Find the characters with Scan for characters, then name them (Make the recap does this before the script)"><span></span><small></small></button>
             <button role="menuitem" data-steps="script" data-label="Write script"><span></span><small></small></button>
             <button role="menuitem" data-steps="audio" data-label="Voice"><span></span><small></small></button>
+            <button role="menuitem" data-steps="voicecheck" data-label="Check the voice" title="Listen to each voiced line: cut sound past its script, make lines that don't match again"><span></span><small></small></button>
             <button role="menuitem" data-steps="enhance" data-label="Enhance pictures"><span></span><small></small></button>
             <button role="menuitem" data-steps="video" data-label="Render video"><span></span><small></small></button>
           </nav>
@@ -343,6 +344,7 @@
             <label class="check"><input type="checkbox" data-step="script"> Write script</label>
             <label class="check"><input type="checkbox" data-step="title"> Title and thumbnail</label>
             <label class="check"><input type="checkbox" data-step="audio"> Voice</label>
+            <label class="check" title="Each voiced line is listened to and compared with its script: sound past it is cut, a line that doesn't match is made again and checked again"><input type="checkbox" data-step="voicecheck"> Check the voice</label>
             <label class="check"><input type="checkbox" data-step="enhance"> Enhance pictures</label>
             <label class="check"><input type="checkbox" data-step="video"> Render video</label>
           </div>
@@ -693,16 +695,11 @@
       <fieldset id="voice-box">
         <legend>Voice</legend>
         <label>Voice service
-          <select data-key="voice_provider"><option value="chatterbox">Chatterbox, on this computer (free, natural cloned voice)</option><option value="coqui_xtts">Coqui XTTS, on this computer (free, cloned voice)</option><option value="edge">Microsoft Edge voices (online, free)</option><option value="elevenlabs">ElevenLabs (online, paid)</option></select></label>
+          <select data-key="voice_provider"><option value="chatterbox">Chatterbox, on this computer (free, natural cloned voice)</option><option value="edge">Microsoft Edge voices (online, free)</option><option value="elevenlabs">ElevenLabs (online, paid)</option></select></label>
         <div class="voice-chatterbox">
           <label>Voice <select data-key="chatterbox_voice" id="chatterbox-voice-select"></select></label>
           <label>Language <input data-key="chatterbox_language" placeholder="hi"></label>
-          <span class="hint">A newer, more natural reader than XTTS: "(built-in voice)" reads in Chatterbox's own voice, or it clones a sample file kept in data\xtts\voices like XTTS does (23 languages). The model (about 1.5 GB) downloads the first time a line is voiced and stays loaded while the app runs.</span>
-        </div>
-        <div class="voice-coqui">
-          <label>Voice <select data-key="coqui_voice" id="coqui-voice-select"></select></label>
-          <label>Language <input data-key="coqui_language" placeholder="hi"></label>
-          <span class="hint">Clones the voice in a sample file kept in data\xtts\voices (wav, mp3, flac or ogg), so the narration can be read in any voice and 17 languages. XTTS-v2 (about 1.8 GB) downloads the first time a line is voiced and stays loaded while the app runs.</span>
+          <span class="hint">"(built-in voice)" reads in Chatterbox's own voice, or it clones a sample file kept in the voices folder, next to the app's folder (wav, mp3, flac or ogg; 23 languages). The model (about 1.5 GB) downloads the first time a line is voiced and stays loaded while the app runs.</span>
         </div>
         <div class="voice-edge">
           <label>Voice <select data-key="edge_voice" id="edge-voice-select"></select></label>

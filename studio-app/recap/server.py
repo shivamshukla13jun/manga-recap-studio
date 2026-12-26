@@ -33,7 +33,7 @@ from . import (activity, anime, auth, bubbles, captions, charscan, claude, claud
                estimates, focus, outpaint,
                fonts, tall,
                gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, scenes,
-               script, sources, store, system, translate, tts, updates, video, voiceover, xtts, youtube)
+               script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
 from . import chatterbox
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -713,7 +713,7 @@ def estimate(pid: str, chapters: str = ""):
     doing what's left ("missing", as Run all and Continue do) or redoing everything ("redo")."""
     p = _project(pid)
     chosen = [c for c in chapters.split(",") if c] or None
-    steps = ["panels", "ocr", "script", "audio", "enhance", "video"] + (["scan"] if charscan.installed() else [])
+    steps = ["panels", "ocr", "script", "audio", "voicecheck", "enhance", "video"] + (["scan"] if charscan.installed() else [])
     each = {mode: {s: estimates.estimate(p, chosen, [s], mode == "missing")[s] for s in steps}
             for mode in ("missing", "redo")}
     # Export for editors, either way (the dialog shows both)
@@ -1168,7 +1168,7 @@ def edit_panel(pid: str, panel_id: str, changes: dict = Body(...)):
                     panel = scenes.line_of(next(g for g in scenes.all_groups(p["panels"])
                                                 if any(x["id"] == panel_id for x in g)))
                 if "narration" in changes and changes["narration"] != panel["narration"]:
-                    panel["narration"] = str(changes["narration"])
+                    panel["narration"] = script.colloquial(str(changes["narration"]), p["settings"])
                     panel["audio"], panel["duration"] = None, 0.0  # (a recorded line too: it no longer matches)
                     panel["script_done"] = True  # a hand-written (or deliberately emptied) line counts as done
                 if "text" in changes:
@@ -1923,15 +1923,6 @@ def resume(job_id: str):
 
 # ---- environment -----------------------------------------------------------
 
-def coqui_status() -> dict:
-    """Whether XTTS can voice here, and its voice samples; checked only when it's the voice."""
-    if tts.provider_of(store.global_settings()) != "coqui_xtts":
-        return {"reachable": None, "voices": []}
-    if not xtts.installed():
-        return {"reachable": False, "voices": []}
-    return {"reachable": True, "voices": xtts.voices()}
-
-
 def chatterbox_status() -> dict:
     """Whether Chatterbox can voice here, its voices, and its model; checked only when it's the voice."""
     if tts.provider_of(store.global_settings()) != "chatterbox":
@@ -1957,7 +1948,6 @@ def status(ollama_url: str = "http://localhost:11434"):
         "server": system.SERVER,  # (on the network behind a login: no folders to show, no phone page)
         "ollama_models": models,
         "ollama_error": ollama_err,
-        "coqui_xtts": coqui_status(),
         "chatterbox": chatterbox_status(),
         "ffmpeg": video.find_ffmpeg() is not None,
         # what Automatic means for video export on this computer (Settings → Video → Performance)
@@ -1974,7 +1964,8 @@ def status(ollama_url: str = "http://localhost:11434"):
         "claude": {**claude.key_status(),
                    "models": [{"id": m, "name": n, "note": claude.MODEL_NOTES.get(m, "")} for m, n in claude.MODELS]},
         "writers": {k: {**cloud.key_status(k), "name": v["name"], "about": v["about"], "keys_url": v["keys_url"],
-                        "default_model": v["default_model"]} for k, v in cloud.PROVIDERS.items()},
+                        "default_model": v["default_model"],
+                        "fallbacks": len(v.get("busy_fallbacks") or [])} for k, v in cloud.PROVIDERS.items()},
         "redraw": {k: {"name": v["name"], "default_model": v["default_model"]} for k, v in youtube.REDRAW.items()},
         "elevenlabs": online_voices.key_status(),
     }
@@ -2088,10 +2079,6 @@ def voice_sample(voice: str = Body(...), speed: float = Body(1.0), provider: str
                                                voice, speed)
         elif provider == "elevenlabs":
             samples = online_voices.eleven_speak(SAMPLE_TEXT, voice, model, speed)
-        elif provider == "coqui_xtts":
-            language = store.global_settings().get("coqui_language", "en")
-            samples = xtts.speak(SAMPLE_TEXT_HI if language == "hi" else SAMPLE_TEXT,
-                                 voice, speed, language)
         else:  # chatterbox, the default
             language = store.global_settings().get("chatterbox_language", "en")
             samples = chatterbox.speak(SAMPLE_TEXT_HI if language == "hi" else SAMPLE_TEXT,
@@ -2105,15 +2092,9 @@ def voice_sample(voice: str = Body(...), speed: float = Body(1.0), provider: str
 
 # ---- online voices: Microsoft Edge's (free), ElevenLabs (paid, key stored only on this PC) ----
 
-@app.get("/api/voices/coqui_xtts")
-def coqui_voice_list():
-    """The voice samples in data/xtts/voices, which XTTS clones."""
-    return {"voices": xtts.voices()}
-
-
 @app.get("/api/voices/chatterbox")
 def chatterbox_voice_list():
-    """Chatterbox's built-in voice, then the samples in data/xtts/voices it can clone."""
+    """Chatterbox's built-in voice, then the samples in the voices folder (paths.VOICES) it can clone."""
     return {"voices": chatterbox.voices()}
 
 

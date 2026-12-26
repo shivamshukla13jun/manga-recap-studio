@@ -27,7 +27,7 @@ INSTRUCTIONS = (
     "panels), ocr (Read text), script (Write script), audio (Voice), video (Render video); scan and names find "
     "and name the characters. If the app is closed, open_app starts it.")
 
-STEPS = ["panels", "ocr", "characters", "script", "title", "audio", "video", "scan", "names", "credits", "boxes", "editors"]
+STEPS = ["panels", "ocr", "characters", "script", "title", "audio", "voicecheck", "video", "scan", "names", "credits", "boxes", "editors"]
 
 
 def _tool(name, description, props=None, required=()):
@@ -304,7 +304,7 @@ def tool_get_narration(project, chapter):
 
 
 def tool_set_narration(project, piece, narration):
-    from . import store
+    from . import script, store
     p = _project(project)
     x = next((x for x in p["panels"] if x["id"] == piece), None)
     if x is None:
@@ -314,7 +314,8 @@ def tool_set_narration(project, piece, narration):
 
     def apply(proj):
         y = next(y for y in proj["panels"] if y["id"] == piece)
-        y.update(narration=narration.strip(), script_done=True, audio=None, duration=0.0)
+        y.update(narration=script.colloquial(narration.strip(), proj["settings"]), script_done=True,
+                 audio=None, duration=0.0)
     store.update(p["id"], apply)
     return f"Saved. {piece}'s voice was cleared: Voice reads it again."
 

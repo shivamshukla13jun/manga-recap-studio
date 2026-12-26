@@ -67,6 +67,9 @@ DEFAULT_SETTINGS = {
     "deepseek_model": "deepseek-flash",
     "groq_model": "qwen/qwen3.8-27b",
     "mistral_model": "mistral-medium-latest",
+    # a busy cloud writer (pipeline._script_cloud): True waits and tries the chosen model again;
+    # False switches to the provider's busy_fallbacks models (cloud.PROVIDERS) before waiting
+    "cloud_model_only": True,
     # the helper tasks — the YouTube title, tags and description, naming the scanned characters and
     # translating the text (naming._ask): "" asks the script writer; another writer ("ollama", "claude" or
     # a cloud.py provider) answers them instead, on helper_model or its provider's own model when empty
@@ -83,16 +86,16 @@ DEFAULT_SETTINGS = {
     # how much the writer tells a chapter: "full" as it comes, "short" terser, "tight" the turns
     # and stakes only (script.LENGTH, asked for in the prompt; applies to chapters written after)
     "script_length": "full",
-    # voice: "chatterbox" (the default: a newer clone or the built-in voice, in this process — see
-    # chatterbox.py), "coqui_xtts" (an XTTS-v2 clone of a voice sample — xtts.py), "edge" (Microsoft
-    # Edge's online voices) or "elevenlabs" (online_voices.py covers the online ones)
+    # voice: "chatterbox" (the default: a clone of a voice sample or the built-in voice, in this process — see
+    # chatterbox.py), "edge" (Microsoft Edge's online voices) or "elevenlabs" (online_voices.py covers the
+    # online ones)
     "voice_provider": "chatterbox",
+    # the voice check (pipeline.run_voicecheck): how many more takes a line that doesn't match its script gets
+    "voice_check_tries": 2,
     "edge_voice": "hi-IN-SwaraNeural",
     "elevenlabs_voice": "",          # a voice id from the key's voice list
     "elevenlabs_model": "eleven_multilingual_v2",
-    "coqui_voice": "voice-sample-clean.wav",  # a voice sample's filename in data/xtts/voices
-    "coqui_language": "hi",          # the XTTS language code the narration is read in
-    "chatterbox_voice": "(built-in voice)",  # a sample in data/xtts/voices, or the built-in voice
+    "chatterbox_voice": "(built-in voice)",  # a sample in the voices folder (paths.VOICES), or the built-in voice
     "chatterbox_language": "hi",     # the Chatterbox language code the narration is read in
     "speed": 1.0,
     # video
@@ -196,10 +199,11 @@ GLOBAL_KEYS = {
     "llm_provider", "claude_model", "claude_code_model", "claude_code_workers", "antigravity_model",
     "antigravity_workers", "grok_model", "grok_workers", "ollama_url", "ollama_model", "use_vision", "panels_per_batch",
     "temperature", "voice_provider", "edge_voice", "elevenlabs_voice", "elevenlabs_model", "speed",
-    "coqui_voice", "coqui_language", "chatterbox_voice", "chatterbox_language",
+    "chatterbox_voice", "chatterbox_language",
     "narration_language",
     "use_gpu", "parallel_workers", "use_magi", "ocr_english", "video_encoder", "video_workers",
     "openrouter_model", "gemini_model", "deepseek_model", "groq_model", "mistral_model", "setup_done",
+    "cloud_model_only",
     "helper_provider", "helper_model",
     "redraw_provider", "redraw_model",
     "check_updates", "skip_version", "projects_dir",

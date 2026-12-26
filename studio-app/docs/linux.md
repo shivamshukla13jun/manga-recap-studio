@@ -92,7 +92,7 @@ Use the path to your own AppImage. It updates in place, so the registration keep
 
 ## Running from source
 
-With Python 3.12 or newer, and its `venv` module (`sudo apt install python3.12-venv` on Ubuntu and Debian):
+With Python 3.12 (rapidocr-onnxruntime isn't built for 3.13 or newer), and its `venv` module (`sudo apt install python3.12-venv` on Ubuntu and Debian):
 
 ```bash
 ./setup.sh

@@ -648,11 +648,7 @@ async function loadEnv() {
   $("#env").replaceChildren(
     ollama ? line(!env.ollama_error, `Ollama: ${env.ollama_models.length} model(s)`, "Ollama: not reachable")
       : el("div", {}, `Writer: ${globals ? writerLabel() : "…"}`),
-    globals && globals.voice_provider === "coqui_xtts"
-      ? line(env.coqui_xtts && env.coqui_xtts.reachable,
-          `Voice: XTTS (${plural(env.coqui_xtts ? env.coqui_xtts.voices.length : 0, "voice")})`,
-          "Voice: XTTS isn't installed (Settings → Voice)")
-      : (globals && globals.voice_provider || "chatterbox") === "chatterbox"
+    !globals || !["edge", "elevenlabs"].includes(globals.voice_provider)
       ? line(env.chatterbox && env.chatterbox.reachable && env.chatterbox.model,
           `Voice: Chatterbox (${plural(env.chatterbox ? env.chatterbox.voices.length : 0, "voice")})`,
           env.chatterbox && env.chatterbox.reachable
@@ -666,7 +662,7 @@ async function loadEnv() {
   );
   // the rail's foot: who writes and who reads (the mockup's one line)
   const voice = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "an ElevenLabs voice",
-    coqui_xtts: "your XTTS voice" }[globals && globals.voice_provider] || "a Chatterbox voice";
+  }[globals && globals.voice_provider] || "a Chatterbox voice";
   $("#rail-line").textContent = globals ? `${writerLabel()} writes · ${voice}` : "";
   $("#gpu-status").textContent = env.gpu.available
     ? `An NVIDIA GPU is available.${env.gpu.ocr ? ` Currently: text reading on ${env.gpu.ocr}.` : ""}`
@@ -2377,10 +2373,10 @@ $("#redraw-remove-key").addEventListener("click", async () => {
   renderRedraw();
 });
 
-// ---- voice: Chatterbox or XTTS on this computer, or Microsoft Edge's / ElevenLabs' online voices ----
+// ---- voice: Chatterbox on this computer, or Microsoft Edge's / ElevenLabs' online voices ----
 // Like the writers' keys, the ElevenLabs key never comes back to the page.
 
-const voiceLists = {};  // "edge" -> [{id, name, locale, gender}]; "coqui_xtts", "chatterbox" -> [names]; "elevenlabs" -> {voices, models}
+const voiceLists = {};  // "edge" -> [{id, name, locale, gender}]; "chatterbox" -> [names]; "elevenlabs" -> {voices, models}
 
 async function loadVoiceList(kind) {
   if (voiceLists[`${kind}:loading`]) return;
@@ -2427,21 +2423,15 @@ function fillVoiceSelect(sel, options, value, empty, langOf = null) {
 
 function renderVoice(message = null, ok = null) {
   if (!globals || !env) return;
-  const p = globals.voice_provider || "chatterbox";
+  const p = ["edge", "elevenlabs"].includes(globals.voice_provider) ? globals.voice_provider : "chatterbox";
   $("#global-dialog .voice-edge").hidden = p !== "edge";
   $("#global-dialog .voice-eleven").hidden = p !== "elevenlabs";
-  $("#global-dialog .voice-coqui").hidden = p !== "coqui_xtts";
   $("#global-dialog .voice-chatterbox").hidden = p !== "chatterbox";
   if (!message) $("#voice-note").textContent = p === "elevenlabs" ? "ElevenLabs takes speeds from 0.7 to 1.2." : "";
   if (p === "edge") {
     if (!voiceLists.edge) loadVoiceList("edge");
     fillVoiceSelect($("#edge-voice-select"), (voiceLists.edge || []).map((v) => [v.id, `${v.name} (${v.locale}, ${v.gender.toLowerCase()})`]),
       globals.edge_voice, "Loading voices…", voiceGroup.edge);
-  }
-  if (p === "coqui_xtts") {
-    if (!voiceLists.coqui_xtts) loadVoiceList("coqui_xtts");
-    fillVoiceSelect($("#coqui-voice-select"), (voiceLists.coqui_xtts || []).map((v) => [v, v]),
-      globals.coqui_voice, "Loading voices…");
   }
   if (p === "chatterbox") {
     if (!voiceLists.chatterbox) loadVoiceList("chatterbox");
@@ -2467,9 +2457,8 @@ function renderVoice(message = null, ok = null) {
 }
 
 $("#voice-sample").addEventListener("click", async () => {
-  const b = $("#voice-sample"), p = globals.voice_provider || "chatterbox";
-  const voice = { edge: globals.edge_voice, elevenlabs: globals.elevenlabs_voice,
-    coqui_xtts: globals.coqui_voice, chatterbox: globals.chatterbox_voice }[p];
+  const b = $("#voice-sample"), p = ["edge", "elevenlabs"].includes(globals.voice_provider) ? globals.voice_provider : "chatterbox";
+  const voice = { edge: globals.edge_voice, elevenlabs: globals.elevenlabs_voice, chatterbox: globals.chatterbox_voice }[p];
   b.disabled = true;
   b.textContent = "Making a sample…";
   try {
@@ -3699,12 +3688,12 @@ async function loadEstimate(force = false) {
 
 function renderEstimate() {
   if (!estimate) return;
-  const names = { panels: "Detect panels", ocr: "Read text", characters: "Find characters", script: "Write script", title: "Suggest a title", audio: "Voice", enhance: "Enhance pictures", video: "Render video" };
+  const names = { panels: "Detect panels", ocr: "Read text", characters: "Find characters", script: "Write script", title: "Suggest a title", audio: "Voice", voicecheck: "Check the voice", enhance: "Enhance pictures", video: "Render video" };
   const all = estimate.run_all;
   const parts = Object.entries(names).filter(([s]) => all[s] && all[s].seconds > 0)
     .map(([s, name]) => `${name} ${aboutTime(all[s].seconds).replace("about ", "")}`);
   $("#go-note").title = parts.length ? `All of it: ${aboutTime(all.total)} (${parts.join(" · ")})` : "";
-  const todo = { panels: "find the panels", ocr: "read the text", characters: "find the characters", script: "write the script", title: "suggest a title", audio: "voice it", enhance: "enhance the pictures", video: "render the video" };
+  const todo = { panels: "find the panels", ocr: "read the text", characters: "find the characters", script: "write the script", title: "suggest a title", audio: "voice it", voicecheck: "check the voice", enhance: "enhance the pictures", video: "render the video" };
   const left = Object.keys(todo).filter((s) => all[s] && all[s].seconds > 0);
   const what = left.map((s) => todo[s]);
   // with chapters ticked, the note says so: that's what the main button and One step work on
@@ -3767,6 +3756,7 @@ const STEP_INFO = {
   translate: { name: "Translate", unit: "panel", redo: "translates every text box again, replacing English you corrected" },
   script: { name: "Write script", unit: "scene", redo: "rewrites all narration, including lines you edited by hand, and clears their voice audio. With Claude it also regroups the pieces into scenes" },
   audio: { name: "Voice", unit: "narration line", redo: "regenerates the voice for every line" },
+  voicecheck: { name: "Check the voice", unit: "voiced line", redo: "listens to every voiced line again; only lines that don't match are made again" },
   enhance: { name: "Enhance pictures", unit: "picture", redo: "processes every picture again in the picked style" },
 };
 
@@ -3790,8 +3780,15 @@ function stepProgress(step) {
     .map(sceneLine);
   if (step === "script") return { total: heads.length, done: heads.filter((p) => (p.narration || "").trim()).length };
   const lines = heads.filter((p) => (p.narration || "").trim());
+  if (step === "voicecheck") {
+    const voiced = lines.filter((p) => p.audio && p.audio_source !== "recording");
+    return { total: voiced.length, done: voiced.filter(voiceChecked).length };
+  }
   return { total: lines.length, done: lines.filter((p) => p.audio).length };
 }
+
+// whether the voice check has listened to this line's audio as it is now (pipeline.voice_checked)
+const voiceChecked = (p) => !!p.audio && !!p.voice_check && p.voice_check.rev === p.audio_rev;
 
 async function runStep(step) {
   if (step === "video") {
@@ -3800,14 +3797,16 @@ async function runStep(step) {
       "Chapters already rendered and unchanged are reused, so only what's new is drawn — or the whole video is drawn again.",
       [{ value: "missing", label: "Render what changed", primary: true },
        { value: "redo", label: "Re-render everything", danger: true }]);
-    if (go) runSteps(["video"], null, go);
+    // the voice is checked first (unless the project skips it): a line fixed there re-renders its chapter
+    const skip = new Set(current.settings.skip_steps || []);
+    if (go) runSteps(skip.has("voicecheck") ? ["video"] : ["voicecheck", "video"], null, go);
     return;
   }
   const info = STEP_INFO[step];
   if (!info) return runSteps([step]);
   const { total, done } = stepProgress(step);
   if (!total) {
-    const before = { ocr: "Detect panels", translate: "Read text", script: "Detect panels", audio: "Write script", enhance: "Detect panels" }[step];
+    const before = { ocr: "Detect panels", translate: "Read text", script: "Detect panels", audio: "Write script", voicecheck: "Voice", enhance: "Detect panels" }[step];
     return notify(`Nothing to do yet. Run ${before} first.`, info.name);
   }
   if (!done) return runSteps([step]);
@@ -3833,7 +3832,7 @@ async function runStep(step) {
 $("#go").addEventListener("click", async () => {
   if (!current.chapters.length) return $("#import-folder").click();
   const skip = new Set(current.settings.skip_steps || []);
-  const steps = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "enhance", "video"].filter((s) => !skip.has(s));
+  const steps = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "voicecheck", "enhance", "video"].filter((s) => !skip.has(s));
   if (!steps.length) return notify("Every stage is unticked in the project's settings: tick one to run.", "Make the recap");
   runSteps(steps, null, "missing");
 });
@@ -4617,16 +4616,21 @@ function sceneCard(g, n, firstInChapter, nextScene) {
     placeholder: "What needs doing here?", "aria-label": "Pending note", value: head.note || "",
     onchange: async (e) => { await editPanel(head.id, { note: e.target.value }); } }) : null;
   const voiceWho = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "your ElevenLabs voice",
-    coqui_xtts: "your XTTS voice" }[globals && globals.voice_provider] || "a Chatterbox voice";
+  }[globals && globals.voice_provider] || "a Chatterbox voice";
   const voiceRow = el("div", { class: "scene-voice" },
     said.audio ? playButton(fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
     el("button", { class: said.audio ? "ghost" : "primary", disabled: !words || busy, title: "Voice this scene's narration",
-      onclick: () => runSteps(["audio"], [said.id]) }, said.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
+      onclick: () => runSteps((current.settings.skip_steps || []).includes("voicecheck") ? ["audio"] : ["audio", "voicecheck"], [said.id]) },
+      said.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
     chapter ? el("button", { class: "ghost", title: "Use your own recording of the whole chapter instead", onclick: () => openVoiceover(chapter) }, "Record it yourself") : null,
     said.audio && said.audio_source === "recording" ? el("span", {
       class: said.voice_match < 0.6 ? "rec warn" : "rec",
       title: "From your recording: the share of this line's words the speech recognizer heard in it" },
     `🎙 ${Math.round((said.voice_match || 0) * 100)}%`) : null,
+    voiceChecked(said) ? el("span", { class: said.voice_check.ok ? "rec" : "rec warn",
+      title: said.voice_check.ok ? `The voice check heard this line match its script${said.voice_check.takes > 1 ? ` (take ${said.voice_check.takes})` : ""}`
+        : `The voice check: ${said.voice_check.why}, after ${said.voice_check.takes} takes. Listen to it, or make the voice again.` },
+    said.voice_check.ok ? "✓ checked" : `⚠ ${said.voice_check.why}`) : null,
     el("span", { class: "muted" }, `${voiceWho}${globals && globals.speed && Number(globals.speed) !== 1 ? ` · ${globals.speed}×` : ""}`));
   // what the pictures say: the text read from them, by speaker when Magi guessed who, with a raw comic's translation
   const text = g.map((p) => p.text).filter(Boolean).join("\n");
@@ -6118,7 +6122,7 @@ async function renderSetup() {
 
 async function setupComputer(body) {
   const g = await api("/api/addons/gpu");
-  const cb = !["edge", "elevenlabs", "coqui_xtts"].includes(globals.voice_provider);  // Chatterbox: default and fallback
+  const cb = !["edge", "elevenlabs"].includes(globals.voice_provider);  // Chatterbox: default and fallback
   const c = cb ? await api("/api/addons/chatterbox") : null;
   const p = cb ? await api("/api/addons/chatterbox-pkg") : null;
   const st = await loadStorage();
@@ -6129,12 +6133,7 @@ async function setupComputer(body) {
       (st.synced ? ` ${st.synced} syncs that folder: recaps run to several GB each, so pick another unless you want them uploaded.` : "") + " ",
       el("button", { type: "button", class: "link-btn", onclick: async () => { await changeProjectsFolder(); renderSetup(); } }, "Change…")),
     el("span", { class: "field-head" }, "This computer"),
-    globals.voice_provider === "coqui_xtts"
-      ? (env.coqui_xtts && env.coqui_xtts.reachable
-          ? setupLine(true, `Coqui XTTS is installed (${plural(env.coqui_xtts.voices.length, "voice")} in data/xtts/voices).`)
-          : setupLine(false, "Coqui XTTS isn't installed in the app: it reads the narration in a cloned voice. " +
-              "pip install coqui-tts \"spacy[ja]\" into its environment — you can carry on with setup meanwhile."))
-      : cb
+    cb
       ? (!env || !env.chatterbox || !env.chatterbox.reachable
           ? (p && p.supported
               ? setupLine(false, "Chatterbox isn't installed: it reads the narration in a cloned or its own " +
@@ -6367,6 +6366,13 @@ function writerDetails(p) {
     box.append(el("label", {}, "Model ", input,
       el("datalist", { id: "setup-models" }, ...(cloudModels[p] || []).map((m) => el("option", { value: m.id }, m.name)))), note,
     ...(has ? [el("div", { class: "key-row" }, test), result] : []));
+    if (st.fallbacks) {  // the service has other models to switch to when the chosen one is busy
+      const only = el("input", { type: "checkbox" });
+      only.checked = globals.cloud_model_only !== false;
+      only.addEventListener("change", () => saveGlobal({ cloud_model_only: only.checked }));
+      box.append(el("label", {}, only, " Only the model I picked — when it's busy, wait and try it again " +
+        "instead of switching to another model"));
+    }
     if (has && !cloudModels[p]) {
       loadCloudModels(p).then(() => { if ($("#setup-dialog").open && SETUP_PAGES[setupPage] === "writer") renderSetup(); });
     }
@@ -6394,15 +6400,9 @@ function writerDetails(p) {
 }
 
 async function setupVoice(body) {
-  const coqui = globals.voice_provider === "coqui_xtts";
   const edge = globals.voice_provider === "edge";
   const eleven = globals.voice_provider === "elevenlabs";
-  const cb = !coqui && !edge && !eleven;  // Chatterbox: the default and the fallback
-  if (coqui && !(env.coqui_xtts || {}).reachable) {
-    body.append(el("p", {}, "Coqui XTTS isn't installed in this copy of the app: " +
-      "pip install coqui-tts \"spacy[ja]\" into its environment, then come back to this step."));
-    return;
-  }
+  const cb = !edge && !eleven;  // Chatterbox: the default and the fallback
   if (cb && !((env || {}).chatterbox || {}).reachable) {
     body.append(el("p", {}, "Chatterbox isn't installed in this copy of the app: go back to the first " +
       "step to install it (a download), then come back to this step."));
@@ -6414,10 +6414,7 @@ async function setupVoice(body) {
     return;
   }
   let voices, chosen, key, provider, labelOf;
-  if (coqui) {
-    voices = (env.coqui_xtts || {}).voices || [];
-    [chosen, key, provider, labelOf] = [globals.coqui_voice, "coqui_voice", "coqui_xtts", (v) => v];
-  } else if (cb) {
+  if (cb) {
     voices = (env.chatterbox || {}).voices || [];
     [chosen, key, provider, labelOf] = [globals.chatterbox_voice, "chatterbox_voice", "chatterbox", (v) => v];
   } else if (edge) {
@@ -6456,7 +6453,7 @@ async function setupVoice(body) {
     play.textContent = "▶ Play a sample";
   });
   body.append(el("p", {}, "The voice that reads the narration, with a sample to try. Settings → Voice also has " +
-      "Coqui XTTS and Chatterbox on this computer, Microsoft Edge's online voices (free) and ElevenLabs (paid), " +
+      "Chatterbox on this computer, Microsoft Edge's online voices (free) and ElevenLabs (paid), " +
       "and each chapter's 🎙 button takes your own recording."),
     el("label", {}, "Voice ", sel), el("label", {}, "Speed ", speed), el("div", {}, play));
 }
@@ -6521,8 +6518,7 @@ async function setupDone(body) {
   body.append(el("p", {}, "You're set. Everything chosen here is also in Settings, and Settings → Run setup again brings this back."),
     el("ul", { class: "setup-summary" },
       el("li", {}, `Script: ${writerLabel()}`),
-      el("li", {}, `Voice: ${{ edge: `Edge's ${globals.edge_voice}`, elevenlabs: `ElevenLabs ${globals.elevenlabs_voice || ""}`,
-        coqui_xtts: `XTTS ${globals.coqui_voice || ""}` }[globals.voice_provider] || `Chatterbox ${globals.chatterbox_voice || ""}`}, speed ${globals.speed}`),
+      el("li", {}, `Voice: ${{ edge: `Edge's ${globals.edge_voice}`, elevenlabs: `ElevenLabs ${globals.elevenlabs_voice || ""}` }[globals.voice_provider] || `Chatterbox ${globals.chatterbox_voice || ""}`}, speed ${globals.speed}`),
       el("li", {}, `Videos encoded on the ${gpu ? `${env.video.encoder || ""} GPU`.trim() : "CPU"}`),
       g.offered && !g.active && g.installed ? el("li", {}, "GPU support downloaded: close Recap Studio and open it again to use it")
         : g.offered && g.state === "installing" ? el("li", {}, "GPU support still downloading: once it's done, close Recap " +

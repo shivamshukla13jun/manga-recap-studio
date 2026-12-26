@@ -1,6 +1,6 @@
-"""Chatterbox (Resemble AI) read by this process (the "chatterbox" voice provider): a newer,
-more natural reader than XTTS — it clones a voice from a sample file kept with XTTS's in
-data/xtts/voices, or reads with its built-in voice when "(built-in voice)" is chosen. The
+"""Chatterbox (Resemble AI) read by this process (the "chatterbox" voice provider, the app's own voice): it clones
+a voice from a sample file kept in the voices folder (paths.VOICES: outside the app's own folders, so a fresh copy
+of the app uses the same samples), or reads with its built-in voice when "(built-in voice)" is chosen. The
 model (about 3.2 GB) is read from data/chatterbox when the files are there, else downloaded
 from Hugging Face on first use; it loads once and stays resident while the app runs. The
 package's pinned dependencies fight the app's, so it isn't in requirements.txt: its wheels
@@ -8,19 +8,24 @@ are an add-on (addons/chatterbox — the section below). Each line becomes mono 
 tts.SAMPLE_RATE, like the other voices."""
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
-from . import addon
+from . import addon, paths, video
 from .online_voices import Problem, _resample
 from .store import ADDONS_DIR, DATA_ROOT
 from .tts import SAMPLE_RATE
-from .xtts import VOICES_DIR, _tempo
 
+VOICES_DIR = paths.VOICES  # the voice samples it clones (wav/mp3/flac/ogg)
+TESTS_DIR = DATA_ROOT / "xtts" / "output"  # what python -m recap.chatterbox reads, for listening back
 BUILTIN = "(built-in voice)"  # the model's own voice, no cloning — voices() lists it first
 MODEL_DIR = DATA_ROOT / "chatterbox"
 MODEL_FILES = ("ve.pt", "t3_mtl23ls_v2.safetensors", "s3gen.pt",
@@ -189,8 +194,17 @@ def pkg_remove() -> dict:
 
 # how the narration is read: a little expression (exaggeration) without the wandering a high
 # temperature brings; repetition_penalty is the package's default
-SETTINGS = {"exaggeration": 0.4, "cfg_weight": 0.5, "temperature": 0.6,
+# (the package's own default expression, 0.5 — 0.4 read flat; a lower cfg_weight lets the voice take its own pace
+# and pauses instead of rushing evenly through the words, which is much of what sounds robotic; the voice check
+# catches a take that wanders)
+SETTINGS = {"exaggeration": 0.5, "cfg_weight": 0.4, "temperature": 0.65,
             "repetition_penalty": 2.0, "min_p": 0.05, "top_p": 1.0}
+# a long line is read a few sentences at a time: one take of 20-30 s drifts flat and even towards its end
+CHUNK = 200          # characters a take reads, about (sentences are kept whole)
+PAUSE = {"।": 0.32, ".": 0.32, "!": 0.32, "?": 0.32, "…": 0.4}  # seconds between takes, by how a sentence ends
+COMMA_PAUSE = 0.18   # between takes of one long sentence cut at a comma
+FADE = 0.012         # seconds faded in and out at each take's edges (no clicks where they meet)
+QUIET_DB = -45.0     # quieter than this under a take's peak: the silence trimmed from its ends
 # alternates to audition: python -m recap.chatterbox [text] writes each into data/xtts/output
 VARIANTS = {  # name -> (generate() keyword arguments, use the built-in voice)
     "natural": (dict(SETTINGS), False),
@@ -240,7 +254,7 @@ def languages() -> frozenset:
 
 
 def voices() -> list[str]:
-    """The built-in voice, then the samples in data/xtts/voices it can clone."""
+    """The built-in voice, then the samples in the voices folder it can clone."""
     out = [BUILTIN]
     if VOICES_DIR.is_dir():
         out += sorted(p.name for p in VOICES_DIR.iterdir()
@@ -295,34 +309,120 @@ def _render(text: str, voice: str, language: str, settings: dict,
     return _resample(wav.detach().cpu().numpy().astype(np.float32).flatten(), rate)
 
 
+# a voice sped up or slowed down: Rubber Band keeps the voice's formants, so it still sounds like a person talking
+# faster, where atempo (the fallback, when this ffmpeg lacks it) leaves a faint metallic, phasey edge
+RUBBERBAND = "rubberband=tempo={factor}:transients=mixed:detector=soft:formant=preserved:pitchq=quality"
+
+
+def _atempo(factor: float) -> str:
+    filters, remaining = [], factor
+    while remaining > 2.0:
+        filters.append("atempo=2.0")
+        remaining /= 2.0
+    while remaining < 0.5:
+        filters.append("atempo=0.5")
+        remaining /= 0.5
+    filters.append(f"atempo={remaining}")
+    return ",".join(filters)
+
+
+def _tempo(audio: np.ndarray, factor: float) -> np.ndarray:
+    """The take sped up or slowed down without touching the pitch (Rubber Band, else atempo)."""
+    if abs(factor - 1.0) < 1e-3 or not len(audio):
+        return audio
+    ffmpeg = video.find_ffmpeg()
+    if not ffmpeg:
+        return audio
+    with tempfile.TemporaryDirectory(prefix="voice-") as d:
+        src, dst = Path(d) / "in.wav", Path(d) / "out.wav"
+        sf.write(src, audio, SAMPLE_RATE, subtype="PCM_16")
+        for af in (RUBBERBAND.format(factor=factor), _atempo(factor)):
+            r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(src), "-filter:a", af, str(dst)],
+                               capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if r.returncode == 0:
+                break
+        else:
+            raise subprocess.CalledProcessError(r.returncode, "ffmpeg", stderr=r.stderr)
+        out, _ = sf.read(dst, dtype="float32")
+    return out
+
+
+def chunks(text: str) -> list[tuple[str, float]]:
+    """A line in takes of about CHUNK characters, whole sentences each (a sentence longer than that cut at its
+    commas): [(text, seconds of pause after it)]."""
+    sentences = [s.strip() for s in re.findall(r"[^।.!?…]+[।.!?…]*[\"'”’]*", text.strip()) if s.strip()]
+    parts = []
+    for s in sentences:
+        if len(s) <= CHUNK * 1.3:
+            parts.append((s, PAUSE.get(s.rstrip("\"'”’")[-1:], COMMA_PAUSE)))
+            continue
+        bits, cur = [b.strip() for b in re.split(r"(?<=[,;:])\s+", s) if b.strip()], ""
+        for b in bits:
+            if cur and len(cur) + len(b) > CHUNK:
+                parts.append((cur, COMMA_PAUSE))
+                cur = ""
+            cur = f"{cur} {b}".strip()
+        parts.append((cur, PAUSE.get(cur.rstrip("\"'”’")[-1:], COMMA_PAUSE)))
+    out = []
+    for s, pause in parts:  # short sentences go together into one take
+        if out and len(out[-1][0]) + len(s) < CHUNK:
+            out[-1] = (f"{out[-1][0]} {s}", pause)
+        else:
+            out.append((s, pause))
+    return out or [(text.strip(), 0.0)]
+
+
+def _edges(audio: np.ndarray) -> np.ndarray:
+    """A take with the silence at its ends trimmed (a little kept) and its edges faded."""
+    hop = SAMPLE_RATE // 100
+    n = len(audio) // hop
+    if n > 2:
+        rms = np.sqrt(np.mean(audio[:n * hop].reshape(n, hop) ** 2, axis=1)) + 1e-9
+        loud = np.nonzero(20 * np.log10(rms / rms.max()) > QUIET_DB)[0]
+        if len(loud):
+            audio = audio[max(0, loud[0] * hop - hop * 4):min(len(audio), (loud[-1] + 1) * hop + hop * 8)]
+    k = min(int(FADE * SAMPLE_RATE), len(audio) // 2)
+    if k:
+        ramp = np.linspace(0, 1, k, dtype=np.float32)
+        audio = audio.copy()
+        audio[:k] *= ramp
+        audio[-k:] *= ramp[::-1]
+    return audio
+
+
 def speak(text: str, voice: str, speed: float, language: str) -> np.ndarray:
-    """One narration line in the voice; mono float32 at tts.SAMPLE_RATE."""
+    """One narration line in the voice; mono float32 at tts.SAMPLE_RATE. A long line is read in a few takes,
+    joined with the pause its sentences end on."""
     language = (language or "en").lower()
     known = languages()
     if known and language not in known:
         raise Problem("bad", f"Chatterbox doesn't read '{language}' (its languages: "
                              f"{', '.join(sorted(known))}).")
-    return _tempo(_render(text, voice, language, SETTINGS), float(speed))
+    takes = chunks(text) if len(text.strip()) > CHUNK * 1.3 else [(text, 0.0)]
+    if len(takes) == 1:
+        return _tempo(_edges(_render(text, voice, language, SETTINGS)), float(speed))
+    parts = []
+    for k, (part, pause) in enumerate(takes):
+        parts.append(_edges(_render(part, voice, language, SETTINGS)))
+        if k < len(takes) - 1:
+            parts.append(np.zeros(int(pause * SAMPLE_RATE), np.float32))
+    return _tempo(np.concatenate(parts), float(speed))
 
 
 if __name__ == "__main__":
     # .venv/Scripts/python -m recap.chatterbox [text]: reads the text (or a stock line) with the
     # Settings voice and language in each VARIANTS setting, writing
     # data/xtts/output/chatterbox-<name>.wav
-    import sys
-
-    import soundfile as sf
-
     from .store import global_settings
 
     s = global_settings()
-    voice = s.get("coqui_voice")
-    language = (s.get("coqui_language") or "en").lower()
+    voice = s.get("chatterbox_voice")
+    language = (s.get("chatterbox_language") or "en").lower()
     text = " ".join(sys.argv[1:]).strip() or (
         "खून की नदियाँ बह रही थीं, और जिस गुरु पर उसने अपनी जान से ज़्यादा भरोसा किया, उसी ने उसकी छाती में खंजर घोंप दिया!"
         if language == "hi" else
         "The rivers ran red with blood, and the guru he trusted more than his own life drove a dagger into his chest.")
-    out = VOICES_DIR.parent / "output"
+    out = TESTS_DIR
     out.mkdir(parents=True, exist_ok=True)
     for name, (settings, builtin) in VARIANTS.items():
         audio = _render(text, voice, language, settings, builtin)

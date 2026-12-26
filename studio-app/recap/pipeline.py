@@ -13,14 +13,15 @@ import traceback
 import uuid
 
 import cv2
+import numpy as np
 import soundfile as sf
 
 from . import (anime, bubbles, captions, charscan, claude, cloud, cover, credits, editors, estimates, focus, gpu, magi,
                music, naming, ocr, outpaint, plugins, sources, seo, tall, trailer,
                online_voices, panels, scenes, package, script, store, textless, translate, trim, tts, typeset,
-               video, voiceover, wording, youtube)
+               video, voicecheck, voiceover, wording, youtube)
 
-STEPS = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "enhance", "video"]
+STEPS = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "voicecheck", "enhance", "video"]
 STEP_LABELS = {
     "panels": "Detecting panels",
     "enhance": "Enhancing the pictures",
@@ -30,6 +31,7 @@ STEP_LABELS = {
     "script": "Writing script",
     "title": "Suggesting a title",
     "audio": "Generating voice",
+    "voicecheck": "Checking the voice",
     "video": "Rendering video",
     "scan": "Scanning for characters",
     "editors": "Exporting for editors",
@@ -1103,7 +1105,8 @@ def _script_cloud(job, p, provider):
             worked = True
             regroup = not only and len(write) == len(groups)
             # when a fallback is active (busy streak), use it instead of the user's chosen model
-            fallbacks = info.get("busy_fallbacks") or []
+            # (cloud_model_only: never switch — the busy model waits instead)
+            fallbacks = [] if s.get("cloud_model_only", True) else (info.get("busy_fallbacks") or [])
             active_model = fallbacks[fallback_i - 1] if fallback_i > 0 and fallback_i <= len(fallbacks) else model
             label = f"{service} ({active_model})"
             instructions = script.system_prompt(s, p["characters"], output=claude.OUTPUT_SCENES,
@@ -1256,7 +1259,7 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
                 scenes.set_joined(proj["panels"], members)
                 for j, pid_ in enumerate(members):
                     x = by_id[pid_]
-                    x["narration"] = narration if j == 0 else ""
+                    x["narration"] = script.colloquial(narration, proj["settings"]) if j == 0 else ""
                     x["script_done"] = True
                     x["audio"], x["duration"] = None, 0.0
         store.update(pid, apply)
@@ -1389,6 +1392,117 @@ def run_audio(job):
     if not targets and not intros:
         return _nothing_to_do(job, "every narration line already has a voice"
                               + (f" ({len(recorded)} from your recording)" if recorded else ""))
+
+
+def voice_checked(panel) -> bool:
+    """Whether the voice check has listened to this line's audio as it is now."""
+    return bool(panel.get("audio")) and (panel.get("voice_check") or {}).get("rev") == panel.get("audio_rev")
+
+
+def _get_hindi(job):
+    """The voice check's Hindi recognizer, downloaded (44 MB) the first time it's needed. False when it can't be."""
+    if voicecheck.hindi_installed():
+        return True
+    dl = voicecheck.HINDI
+    try:
+        dl.start()
+    except ValueError:  # (already downloading)
+        pass
+    while dl.state["state"] == "installing":
+        job["message"] = f"Checking the voice: getting the Hindi speech recognizer ({dl.state['message']})"
+        if job["cancel"]:
+            dl.cancel()
+        _check(job)
+        time.sleep(0.5)
+    return voicecheck.hindi_installed()
+
+
+def run_voicecheck(job):
+    """Listen to each generated line and compare it with its script (voicecheck.py): sound past the script's ends is
+    cut off; a line that doesn't match (words missing, words that aren't in it, a long silence) is made again and
+    checked again, the best take kept. Lines from your own recording are left as they are. A changed line's audio
+    file changes, so Render video draws its chapter again instead of reusing the piece made before."""
+    pid = job["project"]
+    p = store.load(pid)
+    s, d = p["settings"], store.project_dir(pid)
+    targets = [x for x in _line_panels(job, p)
+               if (x.get("narration") or "").strip() and audio_done(x, d) and not from_recording(x, d)]
+    only = set(job["only"] or [])
+    if job["mode"] != "redo":
+        targets = [x for x in targets if x["id"] in only or not voice_checked(x)]
+    if not targets:
+        return _nothing_to_do(job, "every voiced line has been checked")
+    note = ""
+    if any(voicecheck.language(x["narration"], s) == "hi" for x in targets) and not _get_hindi(job):
+        note = " (the Hindi speech recognizer couldn't be downloaded: only the silence at the ends was checked)"
+    timed = [x for x in p["panels"] if x.get("duration") and (x.get("narration") or "").strip()]
+    pace = float(np.median([x["duration"] / max(1, len(re.sub(r"\s+", "", x["narration"]))) for x in timed])
+                 ) if len(timed) >= 8 else None
+    tries = max(0, int(s.get("voice_check_tries", 2)))
+    counts = {"cut": 0, "again": 0, "flagged": 0}
+    results, problem = {}, []
+
+    def save():
+        if not results:
+            return
+        done = dict(results)
+        results.clear()
+
+        def apply(proj):
+            for panel in proj["panels"]:
+                if panel["id"] in done:
+                    panel.update(done[panel["id"]])
+        store.update(pid, apply)
+
+    try:
+        for i, panel in enumerate(targets, 1):
+            _check(job)
+            job["progress"] = (i - 1) / len(targets)
+            job["message"] = (f"Checking the voice: line {i}/{len(targets)}"
+                              f" · {counts['cut']} trimmed, {counts['again']} made again")
+            text = panel["narration"].strip()
+            path = d / "audio" / panel["audio"]
+            samples, rate = sf.read(path, dtype="float32")
+            if samples.ndim > 1:
+                samples = samples.mean(axis=1)
+            got = voicecheck.check(samples, rate, text, s, pace)
+            best, best_rate, best_check, takes, changed = samples, rate, got, 1, False
+            while not best_check["ok"] and takes <= tries:
+                _check(job)
+                job["message"] = (f"Checking the voice: line {i}/{len(targets)} didn't match "
+                                  f"({best_check['why']}): making it again, take {takes + 1}")
+                try:
+                    take = tts.speak(text, s)
+                except online_voices.Problem as e:  # (the voice's model, key or plan: Voice sorts that out; kept)
+                    problem[:] = [str(e)[:160]]
+                    break
+                takes += 1
+                c = voicecheck.check(take, tts.SAMPLE_RATE, text, s, pace)
+                if c["score"] > best_check["score"]:
+                    best, best_rate, best_check, changed = take, tts.SAMPLE_RATE, c, True
+            cut = best_check["cut"]
+            if cut[0] > 0 or cut[1] < len(best) / best_rate - 1e-3:
+                best, changed = voicecheck.trimmed(best, best_rate, cut), True
+                counts["cut"] += 1
+            counts["again"] += takes > 1
+            counts["flagged"] += not best_check["ok"]
+            rev = panel.get("audio_rev")
+            fields = {}
+            if changed:
+                sf.write(path, best, best_rate)
+                rev = int(time.time())
+                fields = {"duration": len(best) / best_rate, "audio_rev": rev}
+            fields["voice_check"] = {"rev": rev, "ok": best_check["ok"], "why": best_check["why"],
+                                     "match": best_check["match"], "takes": takes}
+            results[panel["id"]] = fields
+            if len(results) >= 10:
+                save()
+    finally:  # (also on Cancel: the lines already checked are kept)
+        save()
+    job["note"] = (f"Voice check: {len(targets)} line{'s' if len(targets) != 1 else ''} checked, "
+                   f"{counts['cut']} trimmed, {counts['again']} made again"
+                   + (f", {counts['flagged']} still need a listen (marked on their scenes)" if counts["flagged"] else "")
+                   + note + (f". Lines couldn't be made again: {problem[0]}" if problem else ""))
 
 
 def _intro_words(name: str) -> str:
@@ -1694,9 +1808,9 @@ def _settle_ahead(job, step):
     """Before Voice, the work ahead takes no new chapter (one being voiced is finished first); before Render video,
     a chapter being rendered ahead is finished, so it's reused."""
     ahead = _AHEAD.get(job["id"])
-    if not ahead or step not in ("audio", "video"):
+    if not ahead or step not in ("audio", "voicecheck", "video"):
         return
-    if step == "audio":
+    if step in ("audio", "voicecheck"):
         job["message"] = "Finishing the chapter being voiced ahead"
         ahead.close()
     else:
@@ -2345,7 +2459,8 @@ def _merge(pid, field, values: dict, clear_audio=False, mark=None):
     def apply(proj):
         for panel in proj["panels"]:
             if panel["id"] in values:
-                panel[field] = values[panel["id"]]
+                v = values[panel["id"]]
+                panel[field] = script.colloquial(v, proj["settings"]) if field == "narration" else v
                 if mark:
                     panel[mark] = True
                 if clear_audio:
@@ -2679,9 +2794,9 @@ def run_trailer(job):
     chapters = _chapters(job, p)
     intro = {"type": "intro", "title": p["name"], "subtitle": hook or "Trailer",
              "images": _best_moments(p, d, chapters[0]["id"]) if chapters else []}
-    audio = trailer.voice(folder, s, hook)
+    audio = trailer.voice(folder, s, script.colloquial(hook, s))
     if audio:  # the hook is said over the card too
-        intro["audio"], intro["narration"] = audio, trailer.spoken(hook)
+        intro["audio"], intro["narration"] = audio, script.colloquial(trailer.spoken(hook), s)
     lines = [l for l in v.get("lines") or []
              if (l.get("narration") or "").strip() and l.get("panel") in byid]
     items, used = [intro], []
@@ -2691,8 +2806,9 @@ def run_trailer(job):
         x = byid[l["panel"]]
         used.append(x)
         items.append({"type": "scene", "images": [d / "panels" / x["file"]], "image_src": [x["file"]],
-                      "bubbled": [bool(x.get("bubbles"))], "narration": trailer.spoken(l["narration"]),
-                      "audio": trailer.voice(folder, s, l["narration"])})
+                      "bubbled": [bool(x.get("bubbles"))],
+                      "narration": script.colloquial(trailer.spoken(l["narration"]), s),
+                      "audio": trailer.voice(folder, s, script.colloquial(l["narration"], s))})
     if len(items) < 2:
         raise RuntimeError("The trailer script has no usable lines or pictures — write the scripts again.")
 
@@ -2734,7 +2850,7 @@ def run_seo(job):
 
 RUNNERS = {"panels": run_panels, "ocr": run_ocr, "translate": run_translate, "characters": run_characters,
            "script": run_script,
-           "title": run_title, "audio": run_audio, "enhance": run_enhance, "video": run_video,
+           "title": run_title, "audio": run_audio, "voicecheck": run_voicecheck, "enhance": run_enhance, "video": run_video,
            "scan": run_scan, "editors": run_editors, "voiceover": run_voiceover, "package": run_package,
            "credits": run_credits, "names": run_names, "boxes": run_boxes, "download": run_download,
            "trailer": run_trailer, "seo": run_seo}

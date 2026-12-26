@@ -2,7 +2,7 @@
 
 ## GPU
 
-With an NVIDIA graphics card and the GPU build of ONNX Runtime (with NVIDIA's CUDA and cuDNN libraries, about 1.3 GB), text reading runs on the GPU. On an RTX 5060 Ti that measured about 0.28 s per panel (vs 0.81 s on the CPU). Settings → Video → Performance turns it off; if the GPU can't be used, it quietly runs on the CPU, and Settings → Updates and this PC says which. AMD and Intel graphics cards aren't used for text reading (it runs on the CPU), but they do encode video (below). The voices run on the CPU whatever the card: Chatterbox and XTTS are torch models, and the online voices do their work elsewhere.
+With an NVIDIA graphics card and the GPU build of ONNX Runtime (with NVIDIA's CUDA and cuDNN libraries, about 1.3 GB), text reading runs on the GPU. On an RTX 5060 Ti that measured about 0.28 s per panel (vs 0.81 s on the CPU). Settings → Video → Performance turns it off; if the GPU can't be used, it quietly runs on the CPU, and Settings → Updates and this PC says which. AMD and Intel graphics cards aren't used for text reading (it runs on the CPU), but they do encode video (below). The voices run on the CPU whatever the card: Chatterbox is a torch model, and the online voices do their work elsewhere.
 
 Where the GPU build comes from:
 

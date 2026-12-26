@@ -11,19 +11,27 @@ requests
 anthropic>=2.3.0
 edge-tts>=7.3.1
 vosk>=0.3.45
-coqui-tts
 torch==2.8.0
 torchaudio==2.8.0
-spacy[ja]
-# For Chatterbox, the default voice: the few of its dependencies the app lacked. chatterbox-tts
-# itself isn't here — its pinned packages fight the app's (numpy<2, older torch/transformers —
-# metadata only; it runs fine on the app's versions), so setup.ps1/setup.sh install it --no-deps,
-# and installed copies get its wheels as a download add-on (addons/chatterbox; see
-# recap/chatterbox.py). s3tokenizer's own list is junk it never imports, so it's --no-deps too.
+# For Chatterbox, the voice on this computer: its dependencies. chatterbox-tts itself isn't here — its
+# pinned packages fight the app's (numpy<2, torch==2.6.0, transformers==5.2.0, safetensors==0.5.3 —
+# metadata only; it runs fine on the versions below), so setup.ps1/setup.sh install it --no-deps, and
+# installed copies get its wheels as a download add-on (addons/chatterbox; see recap/chatterbox.py).
+# s3tokenizer's own list is junk it never imports, so it's --no-deps too. Left out on purpose: gradio
+# (its demo page) and spacy-pkuseg (Chinese only; it warns and carries on without).
+transformers==5.27.1
+safetensors==0.8.0
+librosa==0.11.0
 diffusers==0.29.0
 conformer==0.3.2
 omegaconf
 pyloudnorm
 resemble-perth
 pykakasi==2.3.0
+# s3tokenizer's
+einops==0.8.2
 onnx
+# resemble-perth's watermarker: without these it's quietly missing and Chatterbox fails to load
+scipy
+pyyaml
+setuptools<81  # (pkg_resources, which setuptools 81 dropped)

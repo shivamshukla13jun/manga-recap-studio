@@ -2,6 +2,7 @@
 import base64
 import json
 import logging
+import re
 
 import cv2
 import numpy as np
@@ -118,6 +119,26 @@ LENGTH = {
 }
 
 
+# formal book-Hindi a voice reads stiffly; the spoken words replace whole words only — यहाँ, वहीं,
+# यहीं, अधिकार and every other word starting the same is kept
+_SPOKEN_HI = {"यह": "ये", "वह": "वो", "वे": "वो", "हैं": "है",
+              "यदि": "अगर", "तथा": "और", "एवं": "और", "परंतु": "पर", "किंतु": "पर",
+              "अत्यंत": "बहुत", "अधिक": "ज़्यादा", "अतः": "इसलिए"}
+# (। and ॥ are punctuation, not word characters: a word before them is still whole)
+_SPOKEN_HI_RE = re.compile("|".join(fr"(?<![ऀ-ॣ६-ॿ]){w}(?![ऀ-ॣ६-ॿ])" for w in _SPOKEN_HI))
+
+
+def spoken_hindi(text: str) -> str:
+    """Bookish Hindi words become their spoken ones (every narration line passes through)."""
+    return _SPOKEN_HI_RE.sub(lambda m: _SPOKEN_HI[m.group(0)], text) if text else text
+
+
+def colloquial(text: str, settings: dict) -> str:
+    """Spoken-word fixes for the narration language; a no-op on every other language."""
+    lang = (settings.get("narration_language") or "").lower()
+    return spoken_hindi(text) if lang.startswith(("hindi", "hinglish")) else text
+
+
 def system_prompt(settings: dict, characters: list[dict], output: str = OUTPUT_LINES,
                   series: str | None = None, synopsis: str | None = None) -> str:
     """The instructions shared by every request: persona, series context, rules, style,
@@ -162,7 +183,10 @@ def system_prompt(settings: dict, characters: list[dict], output: str = OUTPUT_L
                      "storyteller says it aloud, not a written summary. Write every name in the "
                      f"script of {lang} as it is pronounced" +
                      (" (names in Devanagari, 'Rabus' becomes 'रबस'), but everyday English words "
-                      "stay in English letters — the narration is Hinglish, not formal Hindi."
+                      "stay in English letters — the narration is Hinglish, not formal Hindi. Write "
+                      "the way a Mumbai storyteller talks to friends: plain everyday words — ये, वो, "
+                      "अगर, लेकिन, बहुत, ज़्यादा, एकदम, बिल्कुल — never bookish or formal Hindi like "
+                      "यह, वह, वे, यदि, किंतु, अत्यंत, अतः, कृपया or यद्यपि."
                       if hindi else ", never in Latin letters."))
     if settings.get("youtube_safe"):
         parts.append(YOUTUBE)

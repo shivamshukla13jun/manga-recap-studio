@@ -4,8 +4,7 @@
   Edge's Read Aloud. It isn't an official API, so Microsoft can change or limit it.
 - ElevenLabs (paid, your own API key), through its text-to-speech API.
 
-(Coqui XTTS and Chatterbox, the other providers, aren't here: they run in this process —
-see xtts.py and chatterbox.py.)
+(Chatterbox, the other provider, isn't here: it runs in this process — see chatterbox.py.)
 
 Each turns one narration line into mono samples at tts.SAMPLE_RATE, like the other voices.
 """
@@ -25,9 +24,9 @@ from .tts import SAMPLE_RATE
 log = logging.getLogger(__name__)
 
 PROVIDERS = {"edge": "Microsoft Edge voices", "elevenlabs": "ElevenLabs",
-             "coqui_xtts": "Coqui XTTS (on this computer)", "chatterbox": "Chatterbox (on this computer)"}
+             "chatterbox": "Chatterbox (on this computer)"}
 WORKERS = {"edge": 4, "elevenlabs": 2,
-           "coqui_xtts": 1, "chatterbox": 1}  # lines voiced at once (the local models voice one at a time)
+           "chatterbox": 1}  # lines voiced at once (the local model voices one at a time)
 EDGE_DEFAULT = "en-US-AndrewNeural"
 ELEVEN_BASE = "https://api.elevenlabs.io"
 ELEVEN_MODEL = "eleven_multilingual_v2"

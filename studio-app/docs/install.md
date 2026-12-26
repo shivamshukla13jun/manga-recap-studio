@@ -54,7 +54,7 @@ The first time the app opens, a short setup walks through everything you'd other
 
 ### Setup (once)
 
-Needs Python 3.10+. For the free local script writer, also Ollama with at least one model pulled (for example `ollama pull gemma3`); the online writers only need an API key.
+Needs Python 3.11 or 3.12. For the free local script writer, also Ollama with at least one model pulled (for example `ollama pull gemma3`); the online writers only need an API key.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup.ps1
