@@ -2076,6 +2076,7 @@ function renderCloud(message = null, ok = null) {
   $("#cloud-model-list").replaceChildren(...(cloudModels[p] || []).map((m) => el("option", { value: m.id },
     `${m.name}${m.vision === false ? " (no images)" : ""}${m.price_in != null ? `, $${m.price_in} / $${m.price_out} per M tokens` : ""}`)));
   $("#cloud-model-note").textContent = cloudModelNote(p, model);
+  $("#cloud-model-only").checked = globals.cloud_model_only !== false;
   const has = w.saved || w.env;
   $("#cloud-key-entry").hidden = has && !$("#cloud-key-entry").dataset.replacing;
   $("#cloud-key-actions").hidden = !has;
@@ -2111,6 +2112,10 @@ $("#cloud-model").addEventListener("change", async () => {
   if (current) Object.assign(current.settings, globals);
   $("#cloud-test-result").textContent = "";
   renderCloud();
+});
+$("#cloud-model-only").addEventListener("change", async () => {
+  globals = await api("/api/settings", { method: "PUT", json: { cloud_model_only: $("#cloud-model-only").checked } });
+  if (current) Object.assign(current.settings, globals);
 });
 
 // one tiny request: a model that's overloaded, has no allowance on this key or isn't available shows up now
@@ -6366,13 +6371,11 @@ function writerDetails(p) {
     box.append(el("label", {}, "Model ", input,
       el("datalist", { id: "setup-models" }, ...(cloudModels[p] || []).map((m) => el("option", { value: m.id }, m.name)))), note,
     ...(has ? [el("div", { class: "key-row" }, test), result] : []));
-    if (st.fallbacks) {  // the service has other models to switch to when the chosen one is busy
-      const only = el("input", { type: "checkbox" });
-      only.checked = globals.cloud_model_only !== false;
-      only.addEventListener("change", () => saveGlobal({ cloud_model_only: only.checked }));
-      box.append(el("label", {}, only, " Only the model I picked — when it's busy, wait and try it again " +
-        "instead of switching to another model"));
-    }
+    const only = el("input", { type: "checkbox" });  // busy: wait for my model vs switch to fallbacks
+    only.checked = globals.cloud_model_only !== false;
+    only.addEventListener("change", () => saveGlobal({ cloud_model_only: only.checked }));
+    box.append(el("label", {}, only, " Only the model I picked — when it's busy, wait and try it again " +
+      "instead of switching to another model"));
     if (has && !cloudModels[p]) {
       loadCloudModels(p).then(() => { if ($("#setup-dialog").open && SETUP_PAGES[setupPage] === "writer") renderSetup(); });
     }
