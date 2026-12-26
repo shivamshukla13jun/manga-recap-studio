@@ -336,7 +336,11 @@ def narrate(provider: str, model: str, instructions: str, chapter: str, pieces: 
     """Narrate one part of a chapter; same arguments and result as claude.narrate."""
     data = ask(provider, model, instructions, claude._content(chapter, pieces, context, fixed, scroll, cover),
                schema=claude.SCHEMA_COVER if cover else None)
-    return claude.read_answer(data, len(pieces), fixed) + ((claude.read_covers(data, len(pieces)),) if cover else ())
+    crops = claude.read_crops(data, len(pieces))
+    log.info("%s: %d crop picks in the answer", chapter, len(crops))
+    return (claude.read_answer(data, len(pieces), fixed)
+            + ((claude.read_covers(data, len(pieces)),) if cover else ())
+            + (crops,))
 
 
 def ask(provider: str, model: str, instructions: str, blocks: list[dict], schema: dict | None = None,

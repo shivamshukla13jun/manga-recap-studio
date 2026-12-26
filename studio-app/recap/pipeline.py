@@ -1249,9 +1249,10 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
 
         def apply(proj, result=result, ids=ids, fixed=fixed, marked=marked):
             by_id = {x["id"]: x for x in proj["panels"]}
-            if marked:
+            covers, crops = (marked[0] if len(marked) > 1 else None), (marked[-1] if marked else [])
+            if covers is not None:
                 for k, pid_ in enumerate(ids, 1):
-                    cover.set_boxes(by_id[pid_], "claude", [box for n, box in marked[0] if n == k])
+                    cover.set_boxes(by_id[pid_], "claude", [box for n, box in covers if n == k])
             for first, last, narration in result:
                 members = ids[first - 1:last]
                 if fixed is not None and not next(sc for sc in fixed if sc["first"] == first)["write"]:
@@ -1262,6 +1263,16 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
                     x["narration"] = script.colloquial(narration, proj["settings"]) if j == 0 else ""
                     x["script_done"] = True
                     x["audio"], x["duration"] = None, 0.0
+            if crops and not scroll:  # the writer's "show this part" boxes, where you haven't picked one
+                st = proj["settings"]
+                picks, expand = st.setdefault("tall_picks", {}), st.get("expand_picks") or {}
+                ai = st.setdefault("ai_picks", [])
+                for n_, box in crops:
+                    file = by_id[ids[n_ - 1]].get("file")
+                    if file and file not in picks and file not in expand:
+                        picks[file] = box
+                        if file not in ai:
+                            ai.append(file)
         store.update(pid, apply)
         recent = [n for _, _, n in result if n][-4:]
         context = (f"Story so far (background notes): {summary}\n\n" if summary else "") + (

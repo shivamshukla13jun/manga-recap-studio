@@ -139,6 +139,16 @@ def colloquial(text: str, settings: dict) -> str:
     return spoken_hindi(text) if lang.startswith(("hindi", "hinglish")) else text
 
 
+CROPS = (
+    "Framing: the video's frame is {frame}, and the answer's \"crops\" lists the part to show of EVERY piece "
+    "whose picture isn't that shape — taller or wider — which is most pieces: the piece's number, and its "
+    "left, top, right and bottom edges as fractions (0 to 1) of the piece's own width and height — the "
+    "{frame}-shaped window holding the characters and the action, not empty margins or the edge of the next "
+    "panel. A tall piece shown in slices still gets an entry, its fractions measured over the whole piece "
+    "top to bottom. Only a piece already the frame's shape is left out — expect nearly every piece listed."
+)
+
+
 def system_prompt(settings: dict, characters: list[dict], output: str = OUTPUT_LINES,
                   series: str | None = None, synopsis: str | None = None) -> str:
     """The instructions shared by every request: persona, series context, rules, style,
@@ -221,6 +231,9 @@ def system_prompt(settings: dict, characters: list[dict], output: str = OUTPUT_L
     if note:
         parts.append(f"Note for this run (important, follow it):\n{note}")
     parts += extra_instructions(EXTRA, settings)  # plugins' (the language to write in, say)
+    from . import claude  # (here, not at the top: claude imports cv2, slow to load)
+    if output == claude.OUTPUT_SCENES:  # the scene-writing writers answer in SCHEMA's shape, "crops" included
+        parts.append(CROPS.format(frame="9:16" if settings.get("orientation") == "portrait" else "16:9"))
     parts.append(output)
     return "\n\n".join(p for p in parts if p)
 

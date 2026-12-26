@@ -561,6 +561,9 @@ def set_pick(pid: str, file: str = Body(..., embed=True), tall: str | float | li
             if value is not None and value != "auto":
                 picks[file] = value
             p["settings"][key] = picks
+        ai = p["settings"].get("ai_picks")  # a pick of yours settles it: off the review list
+        if ai and file in ai:
+            ai.remove(file)
     return store.update(pid, apply)
 
 

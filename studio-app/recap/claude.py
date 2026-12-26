@@ -145,8 +145,18 @@ SCHEMA = {
             },
         },
         "summary": {"type": "string"},
+        "crops": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {k: {"type": "integer" if k == "piece" else "number"}
+                               for k in ("piece", "left", "top", "right", "bottom")},
+                "required": ["piece", "left", "top", "right", "bottom"],
+                "additionalProperties": False,
+            },
+        },
     },
-    "required": ["scenes", "summary"],
+    "required": ["scenes", "summary", "crops"],
     "additionalProperties": False,
 }
 
@@ -169,14 +179,16 @@ SCHEMA_COVER = {**SCHEMA, "properties": {**SCHEMA["properties"], "cover": {
         "required": ["piece", "left", "top", "right", "bottom"],
         "additionalProperties": False,
     },
-}}, "required": ["scenes", "summary", "cover"]}
+}}, "required": ["scenes", "summary", "cover", "crops"]}
 
 GROUPING = (
     "The pages were cut into pieces automatically, so a piece may be a whole panel, part of a "
     "panel, a speech bubble or caption cut off from its art, or occasionally two panels. Group "
     "consecutive pieces that show the same moment into one scene (usually one panel together with "
     "its bubbles) and write one narration line per scene. Every piece belongs to exactly one "
-    "scene, in order. Keep separate panels in separate scenes even when they are short. In the "
+    "scene, in order. Keep separate panels in separate scenes even when they are short — but a fast "
+    "exchange is one moment: traded blows, a charge and its answer, a rapid back-and-forth belong in "
+    "one scene told in one line, never a line per swing. In the "
     "video each piece stays on screen for about two seconds, so a scene of many pieces needs a "
     "line long enough to cover it — a short line over a long scene leaves the video playing with "
     "no voice; split the pieces into more scenes instead. A scene left without a line plays in "
@@ -191,7 +203,8 @@ GROUPING_SCROLL = (
     "top to bottom. The video scrolls down the strip, and each narration line plays while its scene "
     "passes the middle of the screen. Group consecutive pieces into scenes so that each line covers "
     "what it describes: a scene can be one panel with its bubbles, or a few quick panels that one or "
-    "two sentences cover together. Don't give a tiny fragment its own line. Every piece belongs to "
+    "two sentences cover together. Don't give a tiny fragment its own line — and a fast exchange "
+    "(traded blows, rapid replies) is one moment, so one line covers it. Every piece belongs to "
     "exactly one scene, in order. Narrate every scene — a strip scrolled past in silence loses the "
     "viewer; only a piece with nothing in it (a credit, a blank) goes without a line."
 )
@@ -301,7 +314,10 @@ def narrate(model: str, instructions: str, chapter: str, pieces: list[dict], con
     """
     data = ask(model, instructions, _content(chapter, pieces, context, fixed, scroll, cover),
                SCHEMA_COVER if cover else SCHEMA, api=api, effort=effort)
-    return read_answer(data, len(pieces), fixed) + ((read_covers(data, len(pieces)),) if cover else ())
+    crops = read_crops(data, len(pieces))
+    log.info("%s: %d crop picks in the answer", chapter, len(crops))
+    return (read_answer(data, len(pieces), fixed) + ((read_covers(data, len(pieces)),) if cover else ())
+            + (crops,))
 
 
 def ask(model: str, instructions: str, content: list[dict], schema: dict, max_tokens: int = 32000, api=None,
@@ -359,6 +375,21 @@ def read_covers(data: dict, n: int) -> list[tuple[int, list[float]]]:
     from .cover import clean
     out = []
     for c in data.get("cover") or []:
+        try:
+            piece = int(c.get("piece", 0))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        box = clean([c.get(k) for k in ("left", "top", "right", "bottom")])
+        if 1 <= piece <= n and box:
+            out.append((piece, box))
+    return out
+
+
+def read_crops(data: dict, n: int) -> list[tuple[int, list[float]]]:
+    """The part of a piece to show, as the writer saw it: [(piece number, [l, t, r, b] fractions)]."""
+    from .cover import clean
+    out = []
+    for c in data.get("crops") or []:
         try:
             piece = int(c.get("piece", 0))
         except (AttributeError, TypeError, ValueError):

@@ -858,6 +858,8 @@ const autoRect = (v) => Array.isArray(v) && v.length === 4 && typeof v[0] === "n
 const autoFit = (p) => p.enabled && autoRect((current.settings.tall_picks || {})[p.file]);
 // a part kept whole while the painter fills its sides to the frame's shape (outpaint.py): file -> [l,t,r,b]
 const expandPick = (file) => (current.settings.expand_picks || {})[file];
+// a part the script writer chose (pipeline._api_chapter): on the picture until you confirm or redraw it
+const aiPick = (file) => (current.settings.ai_picks || []).includes(file);
 
 // Only this picture's pick is sent: the page's own list of them all can be behind the project's (another tab, a job)
 let pickSaves = 0;  // poll() drops the settings of an answer that a pick was saved during
@@ -874,8 +876,9 @@ async function savePick(file, pick) {
 const saveTallPick = (file, v) => savePick(file, { tall: v });
 const saveExpandPick = (file, rect) => savePick(file, { expand: rect });  // rect: [l,t,r,b] fractions of the picture
 
-// a piece's pick made already (not "auto"): the Tall panels filter leaves it out — it's decided
-const decidedTall = (file) => { const s = current.settings; const v = (s.tall_picks || {})[file]; return (v != null && v !== "auto") || file in (s.expand_picks || {}); };
+// a piece's pick made already (not "auto", not the writer's suggestion): the Tall panels filter leaves
+// it out — it's decided; the writer's stay listed until you confirm or redraw them
+const decidedTall = (file) => { const s = current.settings; const v = (s.tall_picks || {})[file]; return (v != null && v !== "auto" && !aiPick(file)) || file in (s.expand_picks || {}); };
 
 // the pick a tall piece shows: its own when made, the project's rule when on auto
 function tallEffective(file) {
@@ -902,7 +905,7 @@ function keptRegions(file, x) {
 function tallBadge(file) {
   const v = (current.settings.tall_picks || {})[file];
   if (v == null || v === "auto") return "tall";
-  return Array.isArray(v) ? (Array.isArray(v[0]) ? `kept: ${plural(v.length, "part")}` : autoRect(v) ? "auto-fit" : "kept: drawn")
+  return Array.isArray(v) ? (aiPick(file) ? "kept: AI pick" : Array.isArray(v[0]) ? `kept: ${plural(v.length, "part")}` : autoRect(v) ? "auto-fit" : "kept: drawn")
     : v === "expand" ? "kept: painted" : v === "split" ? "kept: pieces" : v === "pan" ? "kept: scrolls"
     : typeof v === "number" ? `kept: ${v}%` : `kept: ${v}`;
 }

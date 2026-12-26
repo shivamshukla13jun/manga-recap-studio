@@ -142,6 +142,9 @@ DEFAULT_SETTINGS = {
     "tall_mode": "pan",
     "tall_crop": "top",
     "tall_picks": {},
+    # the script writer's "show this part" boxes (pipeline._api_chapter): the files whose tall_picks it
+    # chose, kept listed until you confirm or redraw them (tallBadge's "kept: AI", decidedTall)
+    "ai_picks": [],
     # a part drawn on a picture and kept whole while the outpainter fills its sides to the
     # frame's shape (outpaint.py): {"file": [left, top, right, bottom] fractions}; expand_fill
     # chooses the fill: "lama" paints the surroundings, "blur" stretches the picture's own colours
@@ -242,7 +245,12 @@ DEFAULT_PROMPT = {
         "Use names from the character list when you recognize a character. Otherwise describe "
         "them briefly, for example 'the tall stranger'.",
         "Write numbers as words, for example 'twenty-three' instead of '23', so the voice reads them correctly.",
-        "Never mention panels, pages, images, speech bubbles or sound effects.",
+        "Never mention panels, pages, images, speech bubbles or sound effects — sounds drawn into "
+        "the art are not events; the action carries them or they are left out.",
+        "Action scenes are told as the exchange, not blow by blow: who is pressing, what lands, "
+        "what changes — never one line per swing.",
+        "When the story repeats a beat — back-to-back wins, a montage — fold the run into one or "
+        "two lines, never the same sentence re-said.",
         "Write a line for every scene, even a silent one with no text: say what the picture shows "
         "and what it means for the story.",
         "Write the way a storyteller speaks aloud, not a written summary: short sentences, "
@@ -297,7 +305,18 @@ HINDI_PROMPT = {
         "and never say 'we see that' or 'here it is shown': narrate what is happening.",
         "Action scenes stay energetic and clear: who attacks first, how the opponent reacts, what "
         "technique is used, what damage it does and how the situation changes — 'सीधा उसके ऊपर टूट "
-        "पड़ता है।', 'सामने वाले को संभलने तक का मौका नहीं मिलता।' No invented attacks or abilities.",
+        "पड़ता है।', 'सामने वाले को संभलने तक का मौका नहीं मिलता।' No invented attacks or abilities. "
+        "Tell an exchange as one flowing account — who's pressing, the turning blow, what changed — "
+        "never a swing-by-swing report where every strike gets its own 'उसने हमला किया' line.",
+        "Sounds drawn into the art as effect words (फ्विश, क्रर्क, धड़ाम, टंग, डिंग, क्लैंग) are not "
+        "events: never open a line with one or build a sentence around one — the action carries them "
+        "or they are left out.",
+        "A scene that's only a look, a pause or a reaction still has a point: say what it means for "
+        "the story — what was seen, why it matters, the dread or relief behind it — never a bare "
+        "'थियो ने मुड़कर देखा' or 'वो खड़ा रहा' line that tells nothing.",
+        "When the story repeats a beat — back-to-back sparring wins, a training montage, repeated "
+        "system notifications — fold the run into one or two lines ('एक-एक करके सात ट्रेनी धूल चटा "
+        "गए, और हर जीत के साथ उसका लक चढ़ता गया'), never the same sentence re-said.",
         "Build curiosity from the story's real events — reveals, reactions, unanswered questions, "
         "danger, betrayals, unexpected consequences — never fake suspense, artificial cliffhangers "
         "after every paragraph, or reveals of what hasn't happened yet.",
@@ -341,6 +360,27 @@ HINDI_PROMPT = {
 
 # earlier built-in defaults: projects still using them exactly get the current ones
 _PREVIOUS_PROMPTS = [
+    # the English rules, before the action/montage/sound-effect lines were added
+    {
+        "persona": DEFAULT_PROMPT["persona"],
+        "rules": [
+            "Write in third person, past tense.",
+            "Retell dialogue in your own words. Never quote it or use quotation marks.",
+            "Describe only what the panels and their text show. Do not invent events, names or motives.",
+            "If the images and the text seem to disagree, trust the images for what physically happens "
+            "and the text for what characters think, feel or want.",
+            "Use names from the character list when you recognize a character. Otherwise describe "
+            "them briefly, for example 'the tall stranger'.",
+            "Write numbers as words, for example 'twenty-three' instead of '23', so the voice reads them correctly.",
+            "Never mention panels, pages, images, speech bubbles or sound effects.",
+            "Write a line for every scene, even a silent one with no text: say what the picture shows "
+            "and what it means for the story.",
+            "Write the way a storyteller speaks aloud, not a written summary: short sentences, "
+            "everyday words a listener already knows, and a comma wherever a speaker would pause "
+            "or breathe.",
+        ],
+        "styles": DEFAULT_PROMPT["styles"],
+    },
     # the cinematic Hindi set, before the Hinglish explainer engine (store.HINDI_PROMPT is current)
     {
         "persona": (

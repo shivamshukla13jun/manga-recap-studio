@@ -1054,9 +1054,12 @@ class Run:
                       f'"narration": "..."}}, ...], "summary": "..."'
                       + (', "cover": [{"piece": 3, "left": 0.2, "top": 0.4, "right": 0.5, "bottom": 0.6}, ...]'
                          if cover else "")
+                      + ', "crops": [{"piece": 2, "left": 0, "top": 0.08, "right": 1, "bottom": 0.72}, ...]'
                       + f"}}. The scenes must cover pieces 1 to {n} in order, each piece exactly once."
                       + (' "cover" lists the black boxes (see Black boxes above); [] when nothing needs covering.'
-                         if cover else "")]
+                         if cover else "")
+                      + ' "crops" lists the part to show of each piece that isn\'t the frame\'s shape '
+                        '(see Framing above); [] when every piece fits.']
             (r.folder / "prompt.md").write_text("\n".join(lines), encoding="utf-8")
 
         r.check = lambda data: self._check_chapter(ch, r, data, n, cover)
