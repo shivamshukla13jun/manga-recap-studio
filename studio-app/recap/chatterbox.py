@@ -6,6 +6,7 @@ from Hugging Face on first use; it loads once and stays resident while the app r
 package's pinned dependencies fight the app's, so it isn't in requirements.txt: its wheels
 are an add-on (addons/chatterbox — the section below). Each line becomes mono samples at
 tts.SAMPLE_RATE, like the other voices."""
+import logging
 import os
 import platform
 import re
@@ -309,9 +310,12 @@ def _render(text: str, voice: str, language: str, settings: dict,
     return _resample(wav.detach().cpu().numpy().astype(np.float32).flatten(), rate)
 
 
-# a voice sped up or slowed down: Rubber Band keeps the voice's formants, so it still sounds like a person talking
-# faster, where atempo (the fallback, when this ffmpeg lacks it) leaves a faint metallic, phasey edge
-RUBBERBAND = "rubberband=tempo={factor}:transients=mixed:detector=soft:formant=preserved:pitchq=quality"
+# a voice sped up or slowed down: WSOLA cuts the take into tiny pieces and re-joins them — nothing is
+# re-synthesized, so the clone still sounds like itself (spectral methods like Rubber Band or atempo
+# keep the pitch but re-process the texture, which reads as "not my voice" on speech). The ffmpeg path
+# is the fallback for when audiotsm isn't installed.
+RUBBERBAND = ("rubberband=tempo={factor}:transients=crisp:detector=soft:phase=laminar:formant=preserved"
+              ":pitchq=quality:channels=together")
 
 
 def _atempo(factor: float) -> str:
@@ -326,10 +330,27 @@ def _atempo(factor: float) -> str:
     return ",".join(filters)
 
 
+def _wsola(audio: np.ndarray, factor: float) -> np.ndarray | None:
+    """WSOLA speed change via audiotsm; None when it isn't installed or can't run."""
+    try:
+        from audiotsm import wsola
+        from audiotsm.io.array import ArrayReader, ArrayWriter
+        data = np.ascontiguousarray(audio.reshape(1, -1), dtype=np.float64)
+        reader, writer = ArrayReader(data), ArrayWriter(1)
+        wsola(channels=1, speed=factor).run(reader, writer)
+        return writer.data.flatten().astype(np.float32)
+    except Exception as e:
+        logging.getLogger(__name__).warning("WSOLA speed change failed (%s); ffmpeg is used instead", e)
+        return None
+
+
 def _tempo(audio: np.ndarray, factor: float) -> np.ndarray:
-    """The take sped up or slowed down without touching the pitch (Rubber Band, else atempo)."""
+    """The take sped up or slowed down without touching the voice's character (WSOLA, else ffmpeg)."""
     if abs(factor - 1.0) < 1e-3 or not len(audio):
         return audio
+    out = _wsola(audio, factor)
+    if out is not None and len(out):
+        return out
     ffmpeg = video.find_ffmpeg()
     if not ffmpeg:
         return audio
