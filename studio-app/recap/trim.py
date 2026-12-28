@@ -84,17 +84,23 @@ def _save(path: Path, img: np.ndarray):
     tmp.replace(path)
 
 
-def attach(items: list, project_dir: Path, compute: bool = False, workers: int = 1,
+def attach(items: list, project_dir: Path, settings: dict | None = None, compute: bool = False, workers: int = 1,
            progress=None) -> None:
     """Point each scene's pictures at their trimmed copies: the ones made before, and with compute
-    the rest too (workers at a time; progress(done, total)). Strips are left whole."""
+    the rest too (workers at a time; progress(done, total)). Strips are left whole, and so is a picture
+    with a part drawn on it (settings' tall_picks and expand_picks): the part is measured on the whole
+    picture, so cutting the margins first would move it."""
     folder = project_dir / "trim"
+    s = settings or {}
+    drawn = {f for f, v in (s.get("tall_picks") or {}).items() if isinstance(v, (list, tuple))} | set(s.get("expand_picks") or {})
     todo = {}
     for it in items:
         if it.get("type") != "scene":
             continue  # a strip's margins are its layout: the scroll would stop lining up
-        for src in [Path(p) for p in it["images"]]:
-            todo[src] = folder / _copy_name(src)
+        srcs = it.get("image_src") or [Path(p).name for p in it["images"]]
+        for name, src in zip(srcs, [Path(p) for p in it["images"]]):
+            if name not in drawn:
+                todo[src] = folder / _copy_name(src)
     missing = [src for src, dst in todo.items() if not dst.exists()]
     if missing and compute:
         folder.mkdir(parents=True, exist_ok=True)
@@ -114,7 +120,7 @@ def attach(items: list, project_dir: Path, compute: bool = False, workers: int =
             pool.shutdown(wait=True, cancel_futures=True)
     for it in items:
         if it.get("type") == "scene":
-            it["images"] = [todo[Path(p)] if todo[Path(p)].exists() else p for p in it["images"]]
+            it["images"] = [todo[Path(p)] if Path(p) in todo and todo[Path(p)].exists() else p for p in it["images"]]
 
 
 def prune(project_dir: Path, items: list) -> None:

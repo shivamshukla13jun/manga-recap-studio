@@ -22,6 +22,8 @@ Nothing here touches your projects. Each test makes a scratch data folder of its
 | `test_pause.py` | Pause during a real render: held before the next chapter, and pressed (or the Overnight queue's stop time come) during the last chapter, held before the join with nothing joined; Resume joins it |
 | `test_video_settings.py` | Video settings per project, moved from the old app-wide ones; New project's choices |
 | `test_updates.py` | Updates by edition, through a made-up GitHub release: Lite, Full Suite and 0.1.x copies, installed and portable, each pick their own edition's file; a release without it offers none; the label the window, sidebar and Settings show |
+| `test_framing.py` | The part of a piece shown: the art between the bubbles, the writer's boxes checked against it, yours kept, and drawn parts cut where they were drawn |
+| `test_reels.py` | The Reels tab: scenes timed from the subtitles, a writer's picks tidied, Gemini sent the video (made up), and a reel made upright with a beat |
 | `test_unicode.py` | A project and source folder with a non-ASCII character in their names ("꞉", the colon look-alike download tools use): panels, credits, pictures and uploads still saved and read |
 
-The plugins on Recap Studio's own list have tests of their own, in [their repository](https://github.com/iEatNoodlez/RecapStudio-Plugins/tree/main/tests), run against this app.
+The plugins on Recap Studio's own list have tests of their own, in [their repository](https://github.com/shivamshukla13jun/maga-recap-plugins/tree/main/tests), run against this app.

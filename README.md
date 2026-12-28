@@ -53,7 +53,7 @@ Add the chapters, press **Make the recap**, and Manga Recap Studio cuts the page
 For Windows 10 or 11 and for Linux (64-bit), from the [Releases](https://github.com/shivamshukla13jun/manga-recap-studio/releases) page. It comes in two editions, both free:
 
 - **Lite** is the whole app.
-- **Full Suite** is Lite with [the plugins](https://github.com/iEatNoodlez/RecapStudio-Plugins#readme) built in: finding the series, what's trending to make a project of, automation, posting to YouTube, branding, passing a site's Cloudflare check yourself in a window, and more languages and file types. Lite can add them one at a time, in Settings → Manage plugins.
+- **Full Suite** is Lite with [the plugins](https://github.com/shivamshukla13jun/maga-recap-plugins#readme) built in: finding the series, what's trending to make a project of, automation, posting to YouTube, branding, passing a site's Cloudflare check yourself in a window, and more languages and file types. Lite can add them one at a time, in Settings → Manage plugins.
 
 | | Windows installer | Windows portable | Linux |
 |---|---|---|---|
@@ -129,7 +129,7 @@ Below it, **Series trailer** writes two or three spoiler-free trailer scripts (a
 | Title | Suggests a clickbait title and draws a labelled thumbnail, which an image model can repaint. | Your script writer; Gemini or OpenRouter image models |
 | Video | Scrolls webtoons, pans and zooms other comics, crossfades, fills the frame edge-to-edge — cropped, or with the missing sides painted — adds your background music, writes subtitles, can draw CapCut-style captions and cuts Shorts. Panels too tall for the frame can be scrolled, cropped to a chosen part per panel, or cut into frame-high pieces shown one after another. A silent test render checks the look before the real one. | OpenCV and ffmpeg; LaMa for painted sides (optional download) |
 
-**Example Sources:** [RecapStudio-Sources](https://github.com/iEatNoodlez/RecapStudio-Sources) is a list of source plugins for some comic sites. It's kept apart from the app and isn't part of it. To try it, paste its link in Settings → Sources → Plugin lists. Using a source in line with a site's terms is up to you.
+**Example Sources:** [maga-recap-plugins-sources](https://github.com/shivamshukla13jun/maga-recap-plugins-sources) is a list of source plugins for some comic sites. It's kept apart from the app and isn't part of it. To try it, paste its link in Settings → Sources → Plugin lists. Using a source in line with a site's terms is up to you.
 
 ## Costs and privacy
 

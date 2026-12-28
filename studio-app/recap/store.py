@@ -75,6 +75,14 @@ DEFAULT_SETTINGS = {
     # a cloud.py provider) answers them instead, on helper_model or its provider's own model when empty
     "helper_provider": "",
     "helper_model": "",
+    # the YouTube packaging request (Publish's title, thumbnail and Search packaging, asked in one):
+    # "" asks the helper tasks' writer above (or the script writer when that's unset too); another writer
+    # answers it instead, on seo_model or its provider's own model when empty — for a model kept only for this
+    "seo_provider": "",
+    "seo_model": "",
+    # the copyright note every YouTube description ends with (youtube.disclaimer): "" uses the built-in
+    # fair-use note; the Post to YouTube plugin's settings box edits this
+    "youtube_disclaimer": "",
     # Redraw with AI (youtube.REDRAW): "" (off), "gemini" or "openrouter", on that service's key; and its model
     # ("" for the service's default)
     "redraw_provider": "",
@@ -173,6 +181,13 @@ DEFAULT_SETTINGS = {
     # each with "Part N" at the top when shorts_label (video.make_shorts)
     "shorts": 0,
     "shorts_label": True,
+    # the Reels tab (reels.py): who picks the moments ("": the script writer, or Gemini when it can't be asked), how
+    # many for each chapter and how long at most, the beat under them (reels.BEATS, "own" or "off") and its volume
+    "reels_provider": "",
+    "reels_count": 2,
+    "reels_seconds": 60,
+    "reels_music": "drift",
+    "reels_volume": 0.35,
     # run text reading on the NVIDIA GPU when available (falls back to the CPU)
     "use_gpu": True,
     "parallel_workers": 0,           # panels / lines worked on at once; 0 = automatic
@@ -207,7 +222,7 @@ GLOBAL_KEYS = {
     "use_gpu", "parallel_workers", "use_magi", "ocr_english", "video_encoder", "video_workers",
     "openrouter_model", "gemini_model", "deepseek_model", "groq_model", "mistral_model", "setup_done",
     "cloud_model_only",
-    "helper_provider", "helper_model",
+    "helper_provider", "helper_model", "seo_provider", "seo_model", "youtube_disclaimer",
     "redraw_provider", "redraw_model",
     "check_updates", "skip_version", "projects_dir",
     "plugin_repos", "gallery_dl_path", "suwayomi_url", "check_new_chapters", "theme",

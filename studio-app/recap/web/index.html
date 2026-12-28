@@ -106,6 +106,7 @@
         <button type="button" role="tab" data-tab="characters"><span class="stage-mark" aria-hidden="true"></span><b>Characters</b><span class="stage-state" id="tile-characters"></span></button>
         <button type="button" role="tab" data-tab="script"><span class="stage-mark" aria-hidden="true"></span><b>Script and voice</b><span class="stage-state" id="tile-script"></span></button>
         <button type="button" role="tab" data-tab="video"><span class="stage-mark" aria-hidden="true"></span><b>Video</b><span class="stage-state" id="tile-video"></span></button>
+        <button type="button" role="tab" data-tab="reels" title="Upright Shorts and Reels of the video's best moments. Not part of Make the recap: it runs only when you ask"><span class="stage-mark" aria-hidden="true"></span><b>Reels</b><span class="stage-state" id="tile-reels"></span></button>
         <button type="button" role="tab" data-tab="youtube"><span class="stage-mark" aria-hidden="true"></span><b>Publish</b><span class="stage-state" id="tile-publish"></span></button>
       </nav>
 
@@ -202,6 +203,20 @@
         </div>
       </section>
 
+      <!-- the best moments as upright reels (reels.py) -->
+      <section class="tab-page" data-page="reels">
+        <p class="hint">The best moments of the finished video, chapter by chapter, as upright Shorts, Reels and TikToks.
+          The AI watches the video and picks scenes; each reel is then drawn again upright from those scenes'
+          own pictures and voice, with a beat under it. It runs only when you ask, never in Make the recap.</p>
+        <div class="yt-row">
+          <button type="button" id="reels-find" class="primary">Find the best moments</button>
+          <button type="button" id="reels-make" hidden></button>
+          <button type="button" id="reels-folder" class="ghost small" hidden>Open the output folder</button>
+          <span id="reels-note" class="hint"></span>
+        </div>
+        <div id="reels-list" class="reels-list"></div>
+      </section>
+
       <!-- the YouTube title and thumbnail (youtube.py) -->
       <section class="tab-page yt-page" data-page="youtube">
         <!-- where it goes, first: the posting services' buttons (RecapStudio.addButton("publish")), or how to set one up -->
@@ -244,7 +259,9 @@
         <section id="yt-upload" class="yt-upload" hidden>
           <h2>Uploading it by hand</h2>
           <span class="hint">Everything YouTube's upload page asks for. The video, the thumbnail and the subtitles are in the project's output folder.</span>
-          <label class="yt-field"><span>Description</span>
+          <label class="yt-field"><span>Series description <span class="hint">the series' own intro — the first block of every video's description, kept and reused for the whole series</span></span>
+            <textarea id="yt-series" rows="3"></textarea></label>
+          <label class="yt-field"><span>Description <span class="hint">this video's own part, after the series text</span></span>
             <textarea id="yt-desc" rows="7"></textarea></label>
           <div class="yt-row"><button type="button" id="yt-desc-copy" class="ghost small">Copy</button>
             <span class="hint">The sheet below has the chapter timestamps pasted into it already.</span></div>
@@ -253,6 +270,7 @@
           <div class="yt-row"><button type="button" id="yt-tags-copy" class="ghost small">Copy</button></div>
           <span class="field-head">The upload sheet <span class="hint">title, description with the chapters, tags, files and Studio settings, in one</span></span>
           <div id="yt-up-parts" class="output-parts"></div>
+          <span id="yt-limits" class="hint"></span>
           <pre id="yt-sheet" class="yt-sheet"></pre>
           <div class="yt-row">
             <button type="button" id="yt-sheet-copy" class="ghost small">Copy the sheet</button>
@@ -275,9 +293,10 @@
         </section>
         <section class="yt-promo">
           <h2>Search packaging</h2>
-          <p class="hint">One research pass on how this video should be packaged for YouTube search and
-            suggestions: a search-first title, a description, tags, the terms people will use, and a thumbnail
-            brief — apply them over the suggestion above, or take what helps.</p>
+          <p class="hint">How this video should be packaged for YouTube search and suggestions — researched in
+            the same request that suggests the title above, from what YouTube's search shows now: a
+            search-first title, the terms people will use, hashtags, and a thumbnail brief. Apply them over
+            the suggestion, or take what helps.</p>
           <div id="seo-out" class="seo-out" hidden></div>
           <div class="yt-row">
             <button type="button" id="seo-go" class="ghost">Research the packaging</button>
@@ -520,6 +539,25 @@
           <span class="hint">Once the video is made, it's cut into parts that end in a pause between two lines, in the output folder's shorts folder: an 11-minute recap makes 13 one-minute Shorts. Portrait suits Shorts, TikTok and Reels best. YouTube takes Shorts of up to 3 minutes; TikTok and Reels longer.</span>
         </fieldset>
 
+        <fieldset data-stage="reels" id="reels-box">
+          <legend>Reels</legend>
+          <label>Who picks the moments
+            <select data-key="reels_provider"><option value="">The script writer</option><option value="gemini">Google Gemini (Helium)</option><option value="claude">Claude (Sonnet 5.5)</option><option value="openrouter">OpenRouter (Gemini Helium)</option><option value="mistral">Mistral (Medium)</option><option value="groq">Groq</option><option value="deepseek">DeepSeek</option></select></label>
+          <span class="hint">Gemini watches the whole video: a small copy is sent to Google, and deleted there after. The others get the narration and the scenes' pictures. It uses the key saved in Settings → Script writer.</span>
+          <label>Moments for each chapter
+            <select data-key="reels_count" data-type="number"><option value="1">1</option><option value="2">Up to 2</option><option value="3">Up to 3</option><option value="5">Up to 5</option></select></label>
+          <label>Length
+            <select data-key="reels_seconds" data-type="number"><option value="30">Up to 30 seconds</option><option value="45">Up to 45 seconds</option><option value="60">Up to 1 minute</option><option value="90">Up to 90 seconds</option></select></label>
+          <span class="hint">These two count the next time you find moments.</span>
+          <label>Music under the voice
+            <select data-key="reels_music"><option value="drift">Drift phonk</option><option value="night">Night phonk (slower, darker)</option><option value="rage">Rage phonk (fast)</option><option value="own">My own track</option><option value="off">None</option></select></label>
+          <audio id="reels-hear" controls preload="none"></audio>
+          <label>Volume <span class="music-volume"><input data-key="reels_volume" data-type="number" type="range" min="0.05" max="1" step="0.05"></span></label>
+          <div><button type="button" id="reels-music-add" class="ghost small">Use my own track…</button>
+            <input id="reels-music-file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.wma" hidden>
+            <span id="reels-music-name" class="hint"></span></div>
+          <span class="hint">The three beats are made by the app, so they aren't anyone's recording. For a song that's trending now, post the reel with None and add the song in the Shorts, Instagram or TikTok app, which has the rights to it.</span>
+        </fieldset>
         <fieldset data-stage="youtube">
           <legend>Title and thumbnail</legend>
           <label class="check"><input data-key="suggest_title" type="checkbox"> Suggest a title and thumbnail when the script is written</label>
@@ -692,6 +730,23 @@
           </div>
         </div>
         <span class="hint">Which model for which job: the script reads the story best on a strong model (Settings → Script writer). These are short jobs a cheaper image-reading model does well — a Gemini flash model, or a low-cost image model on OpenRouter. Some services decline adult comics more often than others; a job that is declined pauses so you can switch.</span>
+      </fieldset>
+      <fieldset id="package-box">
+        <legend>Title and search packaging</legend>
+        <span class="hint">Who answers the one request behind Publish's title, thumbnail and Search packaging — so it can be a model kept only for this, not one the script or the other jobs share. "The writer above" uses the Title, names and translation choice (or the script writer when that's unset too).</span>
+        <label>Writer for this
+          <select id="seo-provider"><option value="">The writer above</option><option value="claude">Claude (Anthropic API)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option><option value="ollama">Local model (Ollama)</option></select></label>
+        <div id="seo-opts" hidden>
+          <span id="seo-about" class="hint"></span>
+          <label>Model
+            <input id="seo-model" list="seo-model-list" spellcheck="false" autocomplete="off" placeholder="Type or pick a model">
+            <datalist id="seo-model-list"></datalist></label>
+          <span id="seo-model-note" class="hint"></span>
+          <div class="key-row" id="seo-test-row"><button id="seo-test-model" type="button" class="ghost small">Test this model</button></div>
+          <span id="seo-test-result" class="hint"></span>
+          <div id="seo-key-status" class="muted"></div>
+          <span class="hint">The key is the one saved for this service, shared with Script writer and Title, names and translation.</span>
+        </div>
       </fieldset>
       <fieldset id="voice-box">
         <legend>Voice</legend>

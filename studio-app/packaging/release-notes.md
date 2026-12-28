@@ -3,7 +3,7 @@
 - **Recap Studio Lite**: the whole app, with no plugins. You can add single plugins in Settings → Manage plugins.
   - Windows: `Recap-Studio-Lite-{version}-setup.exe` (installs it) or `Recap-Studio-Lite-{version}-portable.zip`.
   - Linux: `Recap-Studio-Lite-{version}-x86_64.AppImage`.
-- **Recap Studio Full Suite**: Lite with [Recap Studio's plugins](https://github.com/iEatNoodlez/RecapStudio-Plugins#readme) built in: finding the series, what's trending to make a project of, automation, posting to YouTube, branding, passing a site's Cloudflare check yourself in a window, more languages and file types.
+- **Recap Studio Full Suite**: Lite with [Recap Studio's plugins](https://github.com/shivamshukla13jun/maga-recap-plugins#readme) built in: finding the series, what's trending to make a project of, automation, posting to YouTube, branding, passing a site's Cloudflare check yourself in a window, more languages and file types.
   - Windows: `Recap-Studio-Full-Setup-{version}.exe` or `Recap-Studio-Full-Portable-{version}.zip`.
   - Linux: `Recap-Studio-Full-{version}-x86_64.AppImage`.
 

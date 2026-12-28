@@ -432,8 +432,10 @@ function newPageBody(page, body) {
         el("label", { class: "check", title: "Cut where a line ends, with \"Part 1\", \"Part 2\"… at the top. Portrait suits Shorts, TikTok and Reels best." },
           el("input", { type: "checkbox", checked: !!Number(s.shorts), onchange: (e) => { s.shorts = e.target.checked ? 60 : 0; renderNew(); } }),
           " Also cut it into Shorts"),
-        check("suggest_title", "Suggest a title and thumbnail", { title: "Your script writer picks a clickbait title (and a few others), " +
-          "one or two pictures for the thumbnail and its labels; Recap Studio draws it. Both are at Publish, to change or suggest again." }),
+        check("suggest_title", "Suggest a title and thumbnail", { title: "One request — by the writer chosen in " +
+          "Settings → Title and search packaging (the helper's or the script writer's by default) — picks a clickbait title " +
+          "(and a few others), one or two pictures for the thumbnail and its labels, and researches the video's search " +
+          "packaging; Recap Studio draws the thumbnail. All of it is at Publish, to change or suggest again." }),
         s.suggest_title ? check("redraw_thumbnail", "Then redraw the thumbnail with AI",
           { title: "An image model repaints it as one glossy illustration, a few cents each time." }) : null,
         check("youtube_safe", "YouTube-safe", { title: "For adult comics going on YouTube: sex scenes are written the way an R-rated " +
@@ -1051,6 +1053,7 @@ function renderGlobal() {
   renderUpdate();
   renderRedraw();
   renderHelper();
+  renderPackager();
   renderSettingsNav();
 }
 
@@ -1814,6 +1817,7 @@ function bindProjectInput(input) {
     if (input.dataset.key === "youtube_safe") renderPanels();
     if (input.dataset.key === "language") render();  // (the Translate step, the translation at Script and voice)
     if (input.closest("#music-box")) renderMusic();
+    if (input.closest("#reels-box")) renderReels();
     if (input.closest("#captions-box") || input.dataset.key === "orientation") renderCaptionsBox();
     if (input.closest("#video-settings") || input.closest("#tall-box")) {  // (the split rows, the tall-panel part row, the time left)
       renderSettings();
@@ -2107,6 +2111,7 @@ async function loadCloudModels(p) {
   }
   if (globals.llm_provider === p) renderCloud();
   if (globals.helper_provider === p) renderHelper();
+  if (globals.seo_provider === p) renderPackager();
 }
 
 $("#cloud-model").addEventListener("change", async () => {
@@ -2263,6 +2268,67 @@ $("#helper-remove-key").addEventListener("click", async () => {
   delete cloudModels[p];
   renderHelper();
 });
+
+// ---- Title and search packaging: optionally its own writer, kept apart from the jobs above
+// (Settings → Title and search packaging; naming._ask task "seo"). No key box of its own: a service's
+// key is one file shared by every page (Script writer, Title, names and translation).
+$("#seo-provider").addEventListener("change", async () => {
+  globals = await api("/api/settings", { method: "PUT",
+    json: { seo_provider: $("#seo-provider").value, seo_model: "" } });  // a model id is per service
+  if (current) Object.assign(current.settings, globals);
+  $("#seo-test-result").textContent = "";
+  renderGlobal();
+});
+
+function renderPackager() {
+  const p = globals.seo_provider;                           // "": the helper's writer answers this too
+  $("#seo-provider").value = p || "";
+  $("#seo-opts").hidden = !p;
+  if (!p) return;
+  const w = env && env.writers && env.writers[p], cloud = !!w;
+  const claude = p === "claude", ollama = p === "ollama";
+  const model = globals.seo_model ||
+    (claude ? globals.claude_model : ollama ? globals.ollama_model : globals[`${p}_model`] || (w && w.default_model) || "");
+  $("#seo-about").textContent = cloud ? w.about
+    : claude ? "Anthropic's models, on the API key saved in Settings → Script writer."
+    : "A local model. Free and private; the writing is plainer.";
+  if (document.activeElement !== $("#seo-model")) $("#seo-model").value = model;
+  const list = claude ? ((env && env.claude ? env.claude.models : []).map((m) => [m.id, m.name]))
+    : ollama ? ((env ? env.ollama_models : []) || []).map((m) => [m.name, m.name])
+    : (cloudModels[p] || []).map((m) => [m.id, `${m.name}${m.vision === false ? " (no images)" : ""}` +
+      `${m.price_in != null ? `, $${m.price_in} / $${m.price_out} per M tokens` : ""}`]);
+  $("#seo-model-list").replaceChildren(...list.map(([value, label]) => el("option", { value }, label)));
+  const claudeModels = env && env.claude ? env.claude.models : [];
+  $("#seo-model-note").textContent = cloud ? cloudModelNote(p, model)
+    : claude ? ((claudeModels.find((m) => m.id === model) || {}).note || "Pick a model.")
+    : model ? "Empty uses this model: the local model set in Script writer." : "First installed model.";
+  $("#seo-test-row").hidden = !cloud;       // the tiny-request test exists for the cloud services
+  const st = $("#seo-key-status");          // where this service's key comes from, not a second box for it
+  if (cloud) {
+    st.className = w.saved || w.env ? "ok" : "bad";
+    st.textContent = w.saved ? "A key is saved on this PC (Script writer or the box above manages it)."
+      : w.env ? `Using the ${w.env_name} environment variable.`
+      : `No ${w.name} key yet — add it in Settings → Script writer or Title, names and translation.`;
+    if ((w.saved || w.env) && !cloudModels[p]) loadCloudModels(p);
+  } else if (claude) {
+    const c = (env && env.claude) || {};
+    st.className = c.saved || c.env ? "ok" : "bad";
+    st.textContent = c.saved || c.env ? "Uses the Claude key saved in Settings → Script writer."
+      : "No Claude key yet: add it in Settings → Script writer.";
+  } else {
+    st.className = "muted";
+    st.textContent = "";
+  }
+}
+
+$("#seo-model").addEventListener("change", async () => {
+  globals = await api("/api/settings", { method: "PUT", json: { seo_model: $("#seo-model").value.trim() } });
+  if (current) Object.assign(current.settings, globals);
+  $("#seo-test-result").textContent = "";
+  renderPackager();
+});
+$("#seo-test-model").addEventListener("click", () =>
+  testModel(globals.seo_provider, $("#seo-model").value.trim(), $("#seo-test-result")));
 
 // ---- Thumbnail redraw (youtube.REDRAW): an image model on the user's own key, the same key file as that
 // service's script writer ----
@@ -4094,6 +4160,7 @@ function renderYouTube() {
   $("#yt-ai-setup").textContent = current.settings.redraw_thumbnail && why ? ` Before it can, ${why}.` : "";
   renderUpload();
   renderTrailer();
+  renderReels();
   renderSeo();
   if (!yt) return;
   const src = fileUrl(yt.file, Math.round(yt.created || 0));
@@ -4231,6 +4298,83 @@ $("#trailer-write").addEventListener("click", () => {
   runSteps(["trailer"], null, "missing");
 });
 
+// ---- the Reels tab (reels.py): the moments found, by chapter, each to tick and make ----
+const reelsOff = new Set();  // the moments unticked
+let reelsSig = "";  // the list is drawn again only when it changed, so a reel that's playing isn't cut off
+
+function renderReels() {
+  const rec = current.reels || {}, moments = rec.moments || [], s = current.settings;
+  const busy = !!(current.job && ACTIVE.includes(current.job.status));
+  const todo = moments.filter((m) => !m.video && !reelsOff.has(m.id));
+  $("#reels-find").textContent = moments.length ? "Find moments again" : "Find the best moments";
+  $("#reels-find").disabled = busy;
+  $("#reels-make").hidden = !moments.some((m) => !m.video);
+  $("#reels-make").disabled = busy || !todo.length;
+  $("#reels-make").textContent = `Make ${plural(todo.length, "reel")}`;
+  $("#reels-folder").hidden = !moments.some((m) => m.video);
+  $("#reels-note").textContent = !current.output ? "Make the video first: the moments are picked from the finished one."
+    : rec.by ? `Picked by ${rec.by}.` : "";
+  const own = rec.music, music = s.reels_music;
+  $("#reels-music-name").textContent = own ? own.name : music === "own" ? "Add your track: until then the reels have no music." : "";
+  const hear = music === "own" ? (own ? fileUrl(encodeURI(own.file)) : "")
+    : music === "off" ? "" : `/api/projects/${current.id}/reels/beat/${music}`;
+  $("#reels-hear").hidden = !hear;
+  if (hear && $("#reels-hear").getAttribute("src") !== hear) $("#reels-hear").setAttribute("src", hear);
+  const sig = JSON.stringify([current.id, moments, busy, [...reelsOff]]);
+  if (sig === reelsSig) return;
+  reelsSig = sig;
+  const byId = new Map(current.panels.map((x) => [x.id, x]));
+  const card = (m) => el("div", { class: "trailer-var reel" }, ...[
+    m.video ? null : el("input", { type: "checkbox", checked: !reelsOff.has(m.id), title: "Make this one", onchange: (e) => {
+      if (e.target.checked) reelsOff.delete(m.id); else reelsOff.add(m.id);
+      renderReels();
+    } }),
+    m.video ? el("video", { src: fileUrl(encodeURI(m.video.video), m.video.time), controls: true, preload: "metadata" })
+      : el("div", { class: "trailer-var-pics" }, ...m.scenes.slice(0, 4).map((id) => byId.get(id)).filter(Boolean)
+        .map((x) => el("img", { src: fileUrl(`panels/${x.file}`), loading: "lazy" }))),
+    el("div", { class: "trailer-var-body" }, ...[
+      el("b", {}, m.title),
+      el("span", { class: "muted" }, `${plural(m.scenes.length, "scene")} · ${Math.round(m.video ? m.video.seconds : m.seconds)} s · at ${clock(m.start)} in the video`),
+      el("span", {}, m.why), el("span", { class: "muted" }, m.hashtags.join(" ")),
+      m.video ? el("a", { class: "link", href: fileUrl(encodeURI(m.video.video), m.video.time), download: m.video.video.split("/").pop() }, "Download") : null,
+    ].filter(Boolean)),
+    el("button", { class: "ghost small", disabled: busy, onclick: () => {
+      // free the file: a reel that's loaded can't be replaced (Windows)
+      document.querySelectorAll("#reels-list video").forEach((v) => { v.removeAttribute("src"); v.load(); });
+      reelsSig = "";
+      runSteps(["reels"], null, m.video ? "redo" : "missing", { options: { reels: [m.id] } });
+    } }, m.video ? "Make it again" : "Make this one"),
+  ].filter(Boolean));
+  $("#reels-list").replaceChildren(...current.chapters.flatMap((c) => {
+    const mine = moments.filter((m) => m.chapter === c.id);
+    return mine.length ? [el("h3", {}, c.name), ...mine.map(card)] : [];
+  }));
+}
+
+$("#reels-find").addEventListener("click", () => {
+  if (!current.output) return notify("The moments are picked from the finished video: make the video first.", "No video yet");
+  runSteps(["reels"], null, "missing");
+});
+$("#reels-make").addEventListener("click", () => runSteps(["reels"], null, "missing", { options: {
+  reels: current.reels.moments.filter((m) => !m.video && !reelsOff.has(m.id)).map((m) => m.id) } }));
+$("#reels-folder").addEventListener("click", () => $("#open-folder").click());
+$("#reels-music-add").addEventListener("click", () => $("#reels-music-file").click());
+$("#reels-music-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0], id = current.id;
+  e.target.value = "";
+  if (!file) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const p = await api(`/api/projects/${id}/reels/music`, { method: "POST", body: fd });
+    if (!current || current.id !== id) return;
+    current.reels = p.reels;
+    current.settings = p.settings;
+    renderSettings();
+    renderReels();
+  } catch (err) { notify(err.message); }
+});
+
 async function saveYoutube(fields) {
   try {
     current.youtube = (await api(`/api/projects/${current.id}/youtube`, { method: "PATCH", json: fields })).youtube;
@@ -4243,7 +4387,10 @@ function renderSeo() {
   out.hidden = !seo;
   $("#seo-go").textContent = seo ? "Research again" : "Research the packaging";
   $("#seo-go").disabled = busy;
-  $("#seo-note").textContent = seo && seo.by ? `Researched by ${seo.by}.` : "";
+  $("#seo-note").textContent = !seo || !seo.by ? "" : `Researched by ${seo.by}` + (seo.market
+    ? `, from ${plural(seo.market.videos, "video")} YouTube's search shows for ${seo.market.queries.map((q) => `“${q}”`).join(", ")}.`
+    : seo.market_problem ? `, without YouTube's search: ${seo.market_problem}`
+    : ", without YouTube's search (it needs the Post to YouTube plugin, with your channel connected).");
   if (!seo) return;
   const noYt = !current.youtube;  // applying needs the suggestion to put it on — Suggest a title first
   const apply = (label, title, fields) => el("button", { class: "ghost small", disabled: noYt,
@@ -4252,15 +4399,18 @@ function renderSeo() {
   const field = (label, value, btn) => el("div", { class: "seo-field" },
     el("div", { class: "seo-field-row" }, el("span", { class: "field-head" }, label), btn || null),
     el("div", { class: "seo-field-val" }, value || "—"));
-  out.replaceChildren(
+  out.replaceChildren(...[
+    el("div", { class: "yt-row" }, apply("Use the title, description and tags", "Put all three on the video",
+      { title: seo.title, description: seo.description, tags: seo.tags })),
     field("A search-first title", seo.title, apply("Use it", "Use this as the video's title", { title: seo.title })),
     field("Description", seo.description,
           apply("Use it", "Use this as the video's description", { description: seo.description })),
     field("Tags", (seo.tags || []).join(", "), apply("Use them", "Use these as the video's tags", { tags: seo.tags })),
     field("Thumbnail brief", (seo.thumbnail?.concept || "") +
           (seo.thumbnail?.text ? ` Words on it: “${seo.thumbnail.text}”` : "")),
+    (seo.hashtags || []).length ? field("Hashtags (in the description)", seo.hashtags.join(" ")) : null,
     (seo.keywords || []).length ? field("Search terms it expects", seo.keywords.join(", ")) : null,
-    seo.notes ? el("p", { class: "hint seo-notes" }, seo.notes) : null);
+    seo.notes ? el("p", { class: "hint seo-notes" }, seo.notes) : null].filter(Boolean));
 }
 
 $("#seo-go").addEventListener("click", () => {
@@ -4277,6 +4427,7 @@ function renderUpload() {
   const yt = current.youtube;
   $("#yt-upload").hidden = !yt;
   if (!yt) { uploadData = null; uploadSig = ""; renderUploadSheet(); return; }
+  if (document.activeElement !== $("#yt-series")) $("#yt-series").value = current.series_desc || "";
   if (document.activeElement !== $("#yt-desc")) $("#yt-desc").value = yt.description || "";
   if (document.activeElement !== $("#yt-tags")) $("#yt-tags").value = (yt.tags || []).join(", ");
   $("#yt-desc").placeholder = yt.description ? "" : "None was suggested — Suggest again, or write it here.";
@@ -4299,6 +4450,9 @@ function renderUploadSheet() {
     onclick: () => { uploadPart = k; renderUploadSheet(); },
   }, `Part ${k + 1}${x.label ? `: ${x.label}` : ""}`)) : []));
   $("#yt-sheet").textContent = parts[uploadPart] ? parts[uploadPart].sheet : "";
+  const room = parts[uploadPart] && parts[uploadPart].limits;
+  $("#yt-limits").textContent = room ? `Within YouTube's limits: title ${room.title.join("/")} characters, description ` +
+    `${room.description.join("/")} bytes, tags ${room.tags.join("/")} characters, ${plural(room.hashtags[0], "hashtag")}.` : "";
 }
 
 async function saveYouTubeField(json) {
@@ -4308,6 +4462,14 @@ async function saveYouTubeField(json) {
     renderUpload();
   } catch (e) { notify(e.message); }
 }
+$("#yt-series").addEventListener("change", async (e) => {
+  try {
+    const p = await api(`/api/projects/${current.id}/youtube`, { method: "PATCH", json: { series_desc: e.target.value } });
+    current.series_desc = p.series_desc;
+    uploadSig = "";  // the sheet embeds it too
+    renderUpload();
+  } catch (err) { notify(err.message); }
+});
 $("#yt-desc").addEventListener("change", (e) => saveYouTubeField({ description: e.target.value }));
 $("#yt-tags").addEventListener("change", (e) => saveYouTubeField({ tags: e.target.value }));
 $("#yt-desc-copy").addEventListener("click", (e) => copyField(e.currentTarget, $("#yt-desc").value));
@@ -5391,7 +5553,7 @@ const stored = (key) => { try { return localStorage.getItem(key); } catch { retu
 const store = (key, value) => { try { localStorage.setItem(key, value); } catch { /* not remembered */ } };
 let tab = stored("tab") || "chapters";
 
-const STAGE_NAMES = { chapters: "Chapters", characters: "Characters", script: "Script and voice", video: "Video", youtube: "Publish" };
+const STAGE_NAMES = { chapters: "Chapters", characters: "Characters", script: "Script and voice", video: "Video", reels: "Reels", youtube: "Publish" };
 function showTab(name) {
   if (!STAGE_NAMES[name]) name = "chapters";  // (a tab remembered from an older page: Project settings, Prompt)
   tab = name;
@@ -5563,6 +5725,8 @@ function renderOverview() {
   stage("script", !found ? "Not started" : `${written} of ${n} written · ${voiced} of ${n} voiced` + (toCheck ? ` · ${toCheck} to check` : ""),
     n && written === n && voiced === n && !toCheck);
   stage("video", out ? (seconds ? `Made · ${lengthText(seconds)}` : "Made") : "Not made yet", !!out);
+  const reels = (current.reels && current.reels.moments) || [], reelsMade = reels.filter((m) => m.video).length;
+  stage("reels", reelsMade ? `${plural(reelsMade, "reel")} made` : reels.length ? `${plural(reels.length, "moment")} found` : "Optional, from the video", reelsMade > 0);
   stage("youtube", current.youtube ? "Title and thumbnail ready" : current.settings.suggest_title ? "Title after the script" : "Nothing suggested", !!current.youtube);
   $("#go").textContent = !n ? "Add chapters" : !found ? "Make the recap" : voiced === n && out ? "Make the video again" : "Continue the recap";
   const s = current.settings, kind = kindOf(s);
@@ -5574,7 +5738,7 @@ function renderOverview() {
 }
 // the stage each of the pipeline's steps belongs to (renderOverview)
 const STAGE_OF_STEP = { download: "chapters", panels: "chapters", ocr: "chapters", translate: "chapters", characters: "characters",
-  script: "script", audio: "script", title: "youtube", video: "video" };
+  script: "script", audio: "script", title: "youtube", video: "video", reels: "reels" };
 
 // The rendered video, or its parts (Settings → Video → Split into parts), with each one's subtitles
 // and YouTube chapter list; and the last export for video editors.

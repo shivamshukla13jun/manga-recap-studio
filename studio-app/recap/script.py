@@ -139,13 +139,23 @@ def colloquial(text: str, settings: dict) -> str:
     return spoken_hindi(text) if lang.startswith(("hindi", "hinglish")) else text
 
 
+# How the parts drawn by hand on real chapters are framed (framing.py has the same rules for the picture alone)
 CROPS = (
-    "Framing: the video's frame is {frame}, and the answer's \"crops\" lists the part to show of EVERY piece "
-    "whose picture isn't that shape — taller or wider — which is most pieces: the piece's number, and its "
-    "left, top, right and bottom edges as fractions (0 to 1) of the piece's own width and height — the "
-    "{frame}-shaped window holding the characters and the action, not empty margins or the edge of the next "
-    "panel. A tall piece shown in slices still gets an entry, its fractions measured over the whole piece "
-    "top to bottom. Only a piece already the frame's shape is left out — expect nearly every piece listed."
+    "Framing: the answer's \"crops\" lists the part of each piece the video shows: the piece's number, and the part's "
+    "left, top, right and bottom edges as fractions (0 to 1) of the piece's own width and height. Look at every "
+    "piece and frame it like this:\n"
+    "- Show the art and leave out the page: start just below the speech bubbles and blank white or black space above "
+    "the art, and end just above the ones below it. A bubble that hangs over the art's edge is left out too, even "
+    "if a thin strip of background goes with it. The narration tells the words, so bubbles aren't needed.\n"
+    "- Keep the art's whole width (left 0, right 1) unless there is a blank margin beside it.\n"
+    "- Don't force the {frame} shape: the part is as tall as the art is, usually about half of a tall piece.\n"
+    "- Never cut through a face, and keep the characters and what they do whole: weapon, hands, whoever they face. In "
+    "a very tall piece leave out stretches of only sky, smoke, speed lines or big sound-effect letters.\n"
+    "- A status or quest window with no character by it is the subject: show the whole window.\n"
+    "- Two or three separate panels in one piece: give one entry for each, with the same piece number, top to bottom.\n"
+    "- A tall piece shown in slices is measured over the whole piece, top to bottom, not one slice.\n"
+    "Leave a piece out of \"crops\" only when it is all art. Don't answer 0, 0, 1, 1 for a piece that has "
+    "bubbles or blank space above or below its art."
 )
 
 

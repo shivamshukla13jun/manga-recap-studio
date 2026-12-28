@@ -114,9 +114,14 @@ def read_plugin(text: str) -> dict:
     }
 
 
+OLD_LIST = "https://raw.githubusercontent.com/iEatNoodlez/RecapStudio-Plugins/main/index.json"
+
+
 def _state() -> dict:
+    """What's kept about each plugin; those installed from the list this app was forked with count as from its own."""
+    from . import plugins as features
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return json.loads(STATE_FILE.read_text(encoding="utf-8").replace(OLD_LIST, features.OFFICIAL_LIST))
     except (OSError, ValueError):
         return {}
 
@@ -835,7 +840,7 @@ def repo(url: str) -> dict:
                     "nsfw": bool(x.get("nsfw")), "sites": [str(s) for s in x.get("sites", [])][:20],
                     "too_new": kind == "feature" and isinstance(x.get("api"), int) and x["api"] > plugins_.API,
                     "installed": have.get("version") if have else None,
-                    "update": bool(have) and have.get("version") != version,
+                    "update": bool(have) and have.get("where") != "checkout" and have.get("version") != version,
                     "enabled": bool(have and have.get("enabled")),
                     "elsewhere": bool(have) and kind == "source" and have.get("repo") != url,  # (a file, another list)
                     "left_out": not have and left.get(pid) == url})

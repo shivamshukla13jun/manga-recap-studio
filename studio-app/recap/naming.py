@@ -104,16 +104,22 @@ def suggest(project: dict, report, ask=None) -> tuple[str, dict, str]:
     return rec["id"], found, label
 
 
-def _provider(s: dict) -> str:
-    """Who answers the helper asks — character names, the title and description, translation:
-    helper_provider (Settings → Title, names and translation) when it names a writer, else the script writer."""
+def _provider(s: dict, task: str = "helper") -> str:
+    """Who answers a helper ask — character names, the title and description, translation (task "helper"),
+    or the YouTube packaging request (task "seo"): its own writer (seo_provider, Settings → Title and search
+    packaging) first, then helper_provider, else the script writer."""
+    if task == "seo" and s.get("seo_provider") in ("claude", "ollama", *cloud.PROVIDERS):
+        return s["seo_provider"]
     p = s.get("helper_provider")
     return p if p in ("claude", "ollama", *cloud.PROVIDERS) else s.get("llm_provider", "ollama")
 
 
-def _model(s: dict, provider: str) -> str:
-    """The model a helper ask goes to on this provider: helper_model when the helper is set to it, else the
-    provider's own model setting (its Script writer row's)."""
+def _model(s: dict, provider: str, task: str = "helper") -> str:
+    """The model a helper ask goes to on this provider: the task's own model setting (seo_model for the
+    packaging request, helper_model for the rest) when its writer was picked for it, else the provider's
+    own model setting (its Script writer row's)."""
+    if task == "seo" and provider == s.get("seo_provider") and (s.get("seo_model") or "").strip():
+        return s["seo_model"].strip()
     if provider == s.get("helper_provider") and (s.get("helper_model") or "").strip():
         return s["helper_model"].strip()
     if provider == "claude":
@@ -123,10 +129,10 @@ def _model(s: dict, provider: str) -> str:
     return s.get("ollama_model") or ""
 
 
-def writer_label(s: dict) -> str:
-    provider = _provider(s)
+def writer_label(s: dict, task: str = "helper") -> str:
+    provider = _provider(s, task)
     if provider == "claude":
-        model = _model(s, provider)
+        model = _model(s, provider, task)
         return dict(claude.MODELS).get(model, model)
     if provider == "claude_code":
         model = s.get("claude_code_model") or "opus"
@@ -139,12 +145,12 @@ def writer_label(s: dict) -> str:
         return f"Grok ({claude_code.grok_model_name(s.get('grok_model') or '')})"
     if provider in cloud.PROVIDERS:
         info = cloud.PROVIDERS[provider]
-        return f"{info['name']} ({_model(s, provider)})"
-    return f"the local model ({_model(s, provider) or 'Ollama'})"
+        return f"{info['name']} ({_model(s, provider, task)})"
+    return f"the local model ({_model(s, provider, task) or 'Ollama'})"
 
 
-def _max_images(s):
-    return (cloud.PROVIDERS.get(_provider(s)) or {}).get("max_images")
+def _max_images(s, task: str = "helper"):
+    return (cloud.PROVIDERS.get(_provider(s, task)) or {}).get("max_images")
 
 
 # ---- what the writer is shown ------------------------------------------------------
@@ -267,27 +273,32 @@ def _sheet(d, groups) -> str:
 
 # ---- asking, and reading the answer --------------------------------------------------
 
-def _ask(s, instructions, blocks, schema=SCHEMA, name="recap_names") -> dict:
-    """The writer chosen for these asks (the script's writer, or the helper's own) asked for an answer in
-    this shape (also youtube.py's title)."""
-    provider = _provider(s)
-    page = "Title, names and translation" if provider == s.get("helper_provider") else "Script writer"
+def _ask(s, instructions, blocks, schema=SCHEMA, name="recap_names", task="helper") -> dict:
+    """The writer chosen for these asks (the packaging ask's own, the helper's own, or the script's)
+    asked for an answer in this shape (also youtube.py's title)."""
+    provider = _provider(s, task)
+    if task == "seo" and provider == s.get("seo_provider"):
+        page = "Title and search packaging"
+    elif provider == s.get("helper_provider"):
+        page = "Title, names and translation"
+    else:
+        page = "Script writer"
     if provider == "claude":
-        return claude.ask(_model(s, provider), instructions, blocks, schema, max_tokens=16000)
+        return claude.ask(_model(s, provider, task), instructions, blocks, schema, max_tokens=16000)
     if provider in cloud.PROVIDERS:
         info = cloud.PROVIDERS[provider]
-        model = _model(s, provider)
+        model = _model(s, provider, task)
         if not model:
             raise RuntimeError(f"Choose a {info['name']} model in Settings → {page} first.")
         if not cloud.has_key(provider):
             raise RuntimeError(f"Add your {info['name']} key in Settings → {page} first.")
         return cloud.ask(provider, model, instructions, blocks, schema, name)
-    return _ask_ollama(s, instructions, blocks, schema)
+    return _ask_ollama(s, instructions, blocks, schema, task)
 
 
-def _ask_ollama(s, instructions, blocks, schema) -> dict:
+def _ask_ollama(s, instructions, blocks, schema, task="helper") -> dict:
     """The local model: everything in one message (as script.narrate_batch does), pictures when it reads them."""
-    url, model = s["ollama_url"], _model(s, _provider(s))
+    url, model = s["ollama_url"], _model(s, _provider(s, task), task)
     if not model:
         models = script.list_models(url)
         if not models:

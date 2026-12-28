@@ -1058,8 +1058,8 @@ class Run:
                       + f"}}. The scenes must cover pieces 1 to {n} in order, each piece exactly once."
                       + (' "cover" lists the black boxes (see Black boxes above); [] when nothing needs covering.'
                          if cover else "")
-                      + ' "crops" lists the part to show of each piece that isn\'t the frame\'s shape '
-                        '(see Framing above); [] when every piece fits.']
+                      + ' "crops" lists the part to show of each piece that isn\'t all art (see Framing '
+                        'above); [] when every piece is.']
             (r.folder / "prompt.md").write_text("\n".join(lines), encoding="utf-8")
 
         r.check = lambda data: self._check_chapter(ch, r, data, n, cover)

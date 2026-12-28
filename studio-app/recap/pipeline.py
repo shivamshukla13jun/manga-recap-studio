@@ -16,8 +16,8 @@ import cv2
 import numpy as np
 import soundfile as sf
 
-from . import (anime, bubbles, captions, charscan, claude, cloud, cover, credits, editors, estimates, focus, gpu, magi,
-               music, naming, ocr, outpaint, plugins, sources, seo, tall, trailer,
+from . import (anime, bubbles, captions, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, magi,
+               music, naming, ocr, outpaint, plugins, reels, sources, tall, trailer,
                online_voices, panels, scenes, package, script, store, textless, translate, trim, tts, typeset,
                video, voicecheck, voiceover, wording, youtube)
 
@@ -43,10 +43,11 @@ STEP_LABELS = {
     "download": "Getting chapters",
     "trailer": "Series trailer",
     "seo": "Researching the packaging",
+    "reels": "Reels",
 }
 # run on their own, never part of Run all
 EXTRA_STEPS = ["scan", "editors", "voiceover", "package", "credits", "names", "boxes", "download",
-               "trailer", "seo"]
+               "trailer", "seo", "reels"]
 
 jobs: dict[str, dict] = {}
 _queue: "queue.Queue[str]" = queue.Queue()
@@ -1246,10 +1247,14 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
         where = f"{name} of {json.dumps(series)}" if series and series != "Untitled" else name
         result, summary, *marked = narrate(where, flat, context, fixed, scroll)
         ids = [x["id"] for x in flat]
+        shown = {}  # the part to show of each piece: the writer's, checked against the picture (framing.py)
+        if marked and not scroll:
+            for n_, x in enumerate(flat, 1):
+                shown[x["id"]] = framing.choose(x["img"], [box for k_, box in marked[-1] if k_ == n_])
 
-        def apply(proj, result=result, ids=ids, fixed=fixed, marked=marked):
+        def apply(proj, result=result, ids=ids, fixed=fixed, marked=marked, shown=shown):
             by_id = {x["id"]: x for x in proj["panels"]}
-            covers, crops = (marked[0] if len(marked) > 1 else None), (marked[-1] if marked else [])
+            covers = marked[0] if len(marked) > 1 else None
             if covers is not None:
                 for k, pid_ in enumerate(ids, 1):
                     cover.set_boxes(by_id[pid_], "claude", [box for n, box in covers if n == k])
@@ -1263,16 +1268,20 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
                     x["narration"] = script.colloquial(narration, proj["settings"]) if j == 0 else ""
                     x["script_done"] = True
                     x["audio"], x["duration"] = None, 0.0
-            if crops and not scroll:  # the writer's "show this part" boxes, where you haven't picked one
+            if shown:  # where you haven't picked one; its own from an earlier writing is replaced
                 st = proj["settings"]
                 picks, expand = st.setdefault("tall_picks", {}), st.get("expand_picks") or {}
                 ai = st.setdefault("ai_picks", [])
-                for n_, box in crops:
-                    file = by_id[ids[n_ - 1]].get("file")
-                    if file and file not in picks and file not in expand:
-                        picks[file] = box
-                        if file not in ai:
-                            ai.append(file)
+                for pid_, part in shown.items():
+                    file = by_id[pid_].get("file")
+                    if not file or file in expand or (file in picks and file not in ai):
+                        continue
+                    if file in ai:
+                        ai.remove(file)
+                    picks.pop(file, None)
+                    if part:
+                        picks[file] = part
+                        ai.append(file)
         store.update(pid, apply)
         recent = [n for _, _, n in result if n][-4:]
         context = (f"Story so far (background notes): {summary}\n\n" if summary else "") + (
@@ -1983,23 +1992,26 @@ def video_items(p, d, chapter, recover=None, prepare=None, redo=False) -> tuple[
                 _locate(p, pages, [x for x in pieces if x.get("bubbles") and "at" not in x])
             return _prepared(p, d, [strip], prepare, pieces, redo), True
         planned = False
-    items = []
-    for g in scenes.all_groups(pieces):  # one clip per scene: its pieces shown in turn, its line said
-        used = [x for x in g if x.get("enabled", True)]
-        if not used:
-            continue
-        holder = scenes.line_of(g)  # the line stays the scene's even when the head piece is left out
-        items.append({
-            "type": "scene",
-            "images": [d / "panels" / x["file"] for x in used],
-            "image_src": [x["file"] for x in used],  # each picture's own panel, for per-panel picks (tall.py)
-            "bubbled": [bool(x.get("bubbles")) for x in used],
-            "effect": _panel_effect(p["settings"], used),
-            "audio": d / "audio" / holder["audio"] if holder.get("audio") else None,
-            "narration": holder.get("narration", ""),
-            **({"covers": [cover.boxes(x) for x in used]} if p["settings"].get("youtube_safe") else {}),
-        })
+    items = [x for x in (_scene_item(p, d, g) for g in scenes.all_groups(pieces)) if x]
     return _prepared(p, d, items, prepare, pieces, redo), planned
+
+
+def _scene_item(p, d, g) -> dict | None:
+    """A scene's clip: its pieces shown in turn, its line said. None when all its pieces are left out."""
+    used = [x for x in g if x.get("enabled", True)]
+    if not used:
+        return None
+    holder = scenes.line_of(g)  # the line stays the scene's even when the head piece is left out
+    return {
+        "type": "scene",
+        "images": [d / "panels" / x["file"] for x in used],
+        "image_src": [x["file"] for x in used],  # each picture's own panel, for per-panel picks (tall.py)
+        "bubbled": [bool(x.get("bubbles")) for x in used],
+        "effect": _panel_effect(p["settings"], used),
+        "audio": d / "audio" / holder["audio"] if holder.get("audio") else None,
+        "narration": holder.get("narration", ""),
+        **({"covers": [cover.boxes(x) for x in used]} if p["settings"].get("youtube_safe") else {}),
+    }
 
 
 # A scene's hit or loud beat, from a SFX bubble (short "OUCH!" / 딱 / 쾅 token) or action in its line:
@@ -2112,7 +2124,7 @@ def _prepared(p, d, items, prepare, pieces, redo=False):
     if s.get("youtube_safe"):  # after the text is removed, so the boxes are drawn over the cleaned pictures
         cover.attach(items, d, compute=prepare is not None)
     if trim.wanted(s):  # after the boxes: they're drawn in the picture's own frame, then it goes marginless
-        trim.attach(items, d, compute=prepare is not None, workers=_workers(s, "ocr"),
+        trim.attach(items, d, s, compute=prepare is not None, workers=_workers(s, "ocr"),
                     progress=prepare and (lambda done, total: prepare("filling the view with the pictures",
                                                                       done, total)))
     if outpaint.needed(s):  # last thing the picture gets: its missing sides painted to the frame's shape
@@ -2718,9 +2730,10 @@ def _suggest_names(job, p) -> tuple[int, int, str]:
 
 def run_title(job):
     """After the script (Make the recap, when the project's settings say so; or Suggest again at Publish):
-    the writer suggests a YouTube title and the thumbnail's pictures and marks, the thumbnail is drawn, and then
-    redrawn with AI when the project says so (youtube.py). In Make the recap a failure is only noted: the recap
-    goes on without one; a failed redraw is only noted either way."""
+    the packaging's writer suggests the YouTube title, the thumbnail's pictures and marks and the Search
+    packaging research in one request (youtube.suggest), the thumbnail is drawn, and then redrawn with AI
+    when the project says so. In Make the recap a failure is only noted: the recap goes on without one;
+    a failed redraw is only noted either way."""
     pid = job["project"]
     p = store.load(pid)
     alone = job["steps"] == ["title"]
@@ -2739,7 +2752,13 @@ def run_title(job):
         return _add_note(job, f"No title was suggested ({e})")
     byid = {x["id"]: x for x in p["panels"]}
     drawn = youtube.draw(p, [byid[i] for i in found["pictures"]], found["marks"], found["text"])
-    store.update(pid, lambda q: q.update(youtube={**found, "file": drawn["file"], "created": time.time()}))
+
+    def keep(q):
+        q["youtube"] = {k: v for k, v in found.items() if k != "seo"} | {"file": drawn["file"],
+                                                                       "created": time.time()}
+        if found.get("seo"):
+            q["seo"] = {**found["seo"], "created": time.time()}
+    store.update(pid, keep)
     if p["settings"].get("redraw_thumbnail"):
         job["message"] = "Redrawing the thumbnail with AI"
         try:
@@ -2753,17 +2772,17 @@ def run_title(job):
 def _agent_ask(job, p, kind):
     """The chapter-agent asker for a helper task (names, title, translate) when its writer is an agent
     (Claude Code or Antigravity), else None so naming._ask answers — which is also when Settings gives the
-    helper tasks their own writer."""
+    task its own writer (the packaging ask's writer is an API one, so it never comes here then)."""
     from . import claude_code
     s = p["settings"]
-    if not claude_code.agent_writer({**s, "llm_provider": naming._provider(s)}):
+    if not claude_code.agent_writer({**s, "llm_provider": naming._provider(s, "seo" if kind == "title" else "helper")}):
         return None
     return {"names": claude_code.NameAsker, "title": claude_code.TitleAsker,
             "translate": claude_code.TranslateAsker}[kind](job, p)
 
 
 def _suggest_title(job, p) -> dict:
-    job["message"] = f"Suggesting a title with {naming.writer_label(p['settings'])}"
+    job["message"] = f"Suggesting the title and packaging with {naming.writer_label(p['settings'], 'seo')}"
     ask = _agent_ask(job, p, "title")
     if not ask:
         return youtube.suggest(p)
@@ -2847,15 +2866,75 @@ def run_trailer(job):
     job["note"] = f"Trailer saved as {out['video'].name} — it's at Publish → Series trailer"
 
 
-def run_seo(job):
-    """Publish → Search packaging: one research pass on the video's title, description, tags and
-    thumbnail brief (seo.py). Kept on the project until asked again; applying it is the user's."""
+def run_reels(job):
+    """The Reels tab: the finished video's best moments are picked (reels.py), or the ones named in the options'
+    reels are made: drawn upright from their own scenes, with their voice, and a beat under it."""
     pid = job["project"]
     p = store.load(pid)
-    job["message"] = f"Researching the packaging with {naming.writer_label(p['settings'])}"
-    package = seo.research(p)
-    store.update(pid, lambda q: q.update(seo={**package, "by": naming.writer_label(p["settings"]),
-                                            "created": time.time()}))
+    d = store.project_dir(pid)
+    chosen = (job.get("options") or {}).get("reels")
+    if chosen is None:
+        by = reels.label(p["settings"])
+
+        def say(text):
+            job["message"] = f"Finding the best moments with {by}: {text}"
+            _check(job)
+        say("reading the script")
+        found = reels.find(p, say, lambda: job["cancel"])
+
+        def keep(q):
+            rec = q.setdefault("reels", {})
+            made = [m for m in rec.get("moments") or [] if m.get("video")]  # the ones made already stay listed
+            rec.update(moments=made + found, by=by, created=time.time())
+        store.update(pid, keep)
+        job["note"] = f"{len(found)} moments found: pick the ones to make in the Reels tab"
+        return
+    todo = [m for m in (p.get("reels") or {}).get("moments") or [] if m["id"] in chosen]
+    if not todo:
+        raise RuntimeError("Those moments aren't there any more: find the best moments again.")
+    s = {**p["settings"], "orientation": "portrait", "shorts": 0}
+    upright = {**p, "settings": s}
+    groups = {g[0]["id"]: g for g in scenes.all_groups(p["panels"])}
+    track = reels.track(p)
+    bed = (lambda seconds: (music.playlist({**p, "music": [track]}, seconds, d / "render" / "reels" / "music"),
+                            float(s.get("reels_volume", 0.35)))) if track else None
+    for k, m in enumerate(todo):
+        def tell(what, k=k, m=m):
+            job["message"] = f"Making reel {k + 1} of {len(todo)} ({m['name']}): {what}"
+            _check(job)
+        gs = [groups[i] for i in m["scenes"] if i in groups]
+        items = [x for x in (_scene_item(upright, d, g) for g in gs) if x and x["audio"] and x["audio"].is_file()]
+        if not items:
+            raise RuntimeError(f"“{m['title']}” has no voiced scenes any more: find the best moments again.")
+        items = _prepared(upright, d, items, lambda what, done, total: tell(f"{what} ({done}/{total})"),
+                          [x for g in gs for x in g])
+
+        def prog(f, k=k):
+            job["progress"] = (k + f) / len(todo)
+            tell(f"{int(f * 100)}%")
+        result = video.render_chapters([{"id": m["id"], "name": m["name"], "items": items, "weight": m["seconds"]}],
+                                       lambda seconds, m=m: [(reels.stem(m), [0])], d / "output" / "reels",
+                                       d / "render" / "reels", s, prog, cancelled=lambda: job["cancel"],
+                                       between=lambda: _check(job), music=bed, fresh=job["mode"] == "redo")
+        out = result["parts"][0]
+        for extra in (out["wav"], out["chapters"]):  # (the narration alone and the chapter list: no use for a reel)
+            extra.unlink(missing_ok=True)
+        reels.louden(out["video"], lambda: job["cancel"])
+
+        def keep(q, m=m, out=out):
+            for x in (q.get("reels") or {}).get("moments") or []:
+                if x["id"] == m["id"]:
+                    x["video"] = {"video": f"output/reels/{out['video'].name}", "seconds": round(out["seconds"], 1),
+                                  "time": time.time()}
+        store.update(pid, keep)
+    job["note"] = f"Made {len(todo)} reel{'s' if len(todo) != 1 else ''}: they're in the output folder's reels folder"
+
+
+def run_seo(job):
+    """Publish → Search packaging's own button: the research rides in the title suggestion's one request
+    now (youtube.suggest answers both), so run that — it also refreshes the suggestion and thumbnail."""
+    job["steps"], job["mode"] = ["title"], "redo"
+    run_title(job)
     job["note"] = "The packaging is at Publish → Search packaging"
 
 
@@ -2864,4 +2943,4 @@ RUNNERS = {"panels": run_panels, "ocr": run_ocr, "translate": run_translate, "ch
            "title": run_title, "audio": run_audio, "voicecheck": run_voicecheck, "enhance": run_enhance, "video": run_video,
            "scan": run_scan, "editors": run_editors, "voiceover": run_voiceover, "package": run_package,
            "credits": run_credits, "names": run_names, "boxes": run_boxes, "download": run_download,
-           "trailer": run_trailer, "seo": run_seo}
+           "trailer": run_trailer, "seo": run_seo, "reels": run_reels}

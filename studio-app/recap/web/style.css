@@ -266,6 +266,7 @@ button.danger-solid { background: var(--danger); border-color: var(--danger); co
 .inspector[data-stage="characters"] fieldset[data-stage]:not([data-stage="characters"]),
 .inspector[data-stage="script"] fieldset[data-stage]:not([data-stage="script"]),
 .inspector[data-stage="video"] fieldset[data-stage]:not([data-stage="video"]),
+.inspector[data-stage="reels"] fieldset[data-stage]:not([data-stage="reels"]),
 .inspector[data-stage="youtube"] fieldset[data-stage]:not([data-stage="youtube"]) { display: none; }
 .inspector .prompt-box { border: none; padding: 10px 0 14px; margin: 0; }
 .inspector .prompt-col { gap: 10px; }
@@ -938,6 +939,13 @@ label.button-like:hover { border-color: var(--accent); }
 .trailer-var-pics img { width: 46px; height: 64px; object-fit: cover; border-radius: 4px; }
 .trailer-var-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .trailer-var-body b { font-weight: 600; }
+/* the Reels tab (reels.py): a card for each moment, under its chapter */
+.reels-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.reels-list h3 { margin: 10px 0 0; font-size: 14px; }
+.reel { align-items: flex-start; }
+.reel video { width: 150px; aspect-ratio: 9 / 16; border-radius: 8px; background: #000; flex: none; }
+.reel input[type="checkbox"] { margin-top: 4px; flex: none; }
+#reels-hear { width: 100%; height: 36px; }
 .seo-out { display: flex; flex-direction: column; gap: 8px; }
 .seo-field { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .seo-field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

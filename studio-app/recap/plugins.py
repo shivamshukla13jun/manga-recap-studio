@@ -1,11 +1,12 @@
 """Feature plugins: folders that add to the app itself (steps, API routes, the page), unlike source plugins
 (sources.py), which only get chapters and series details from sites and run walled off in a process of their own.
 
-A feature plugin runs inside the app, with its full access, so only two places are read:
+A feature plugin runs inside the app, with its full access, so only these places are read:
 - the app's own plugins folder (BUNDLED_DIR): the ones Full Suite comes with, updated with the app;
 - data\\plugins\\<id>\\ (INSTALLED_DIR): installed from Recap Studio's own plugin list (OFFICIAL_LIST), never from a
   file or another list. Source plugins are the .py files in that same folder (sources.py only reads those).
-When both places have a plugin, the newer version is used.
+- a clone of that list beside this repository (CHECKOUT_DIR), for the plugins installed already.
+When the first two both have a plugin, the newer version is used; the clone's goes before either.
 
 A plugin is a folder named after its id:
   plugin.json      {"id", "name", "version", "api": 1, "summary"}
@@ -39,7 +40,12 @@ INSTALLED_DIR = store.DATA_ROOT / "plugins"
 STATE_FILE = INSTALLED_DIR / "features.json"   # which are switched off ({"off": [ids]})
 DATA_DIR = store.DATA_ROOT / "plugin-data"     # each plugin's own files (Plugin.data_dir)
 OFFICIAL_LIST = (os.environ.get("RECAP_PLUGIN_LIST")
-                 or "https://raw.githubusercontent.com/iEatNoodlez/RecapStudio-Plugins/main/index.json")
+                 or "https://raw.githubusercontent.com/shivamshukla13jun/maga-recap-plugins/main/index.json")
+# a clone of that list beside this repository (maga-recap-plugins), when the app runs from source: an installed
+# plugin is then read from the clone, so an edit there works at the next start, before it's published
+CHECKOUT_DIR = (Path(os.environ["RECAP_PLUGINS_DIR"]) if os.environ.get("RECAP_PLUGINS_DIR")
+                else None if getattr(sys, "frozen", False) or os.environ.get("RECAP_DATA")
+                else store.ROOT.parent.parent / "maga-recap-plugins" / "features")
 MAX_ZIP = 20 << 20                             # a plugin's zip, at most
 MAX_UNPACKED = 60 << 20                        # and what's in it
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -116,6 +122,12 @@ def found() -> list[dict]:
             if had and not had.get("error") and (entry.get("error") or _version(had["version"]) >= _version(entry["version"])):
                 continue
             best[entry["id"]] = entry
+    for pid in list(best) if CHECKOUT_DIR and CHECKOUT_DIR.is_dir() else []:
+        folder = CHECKOUT_DIR / pid
+        try:
+            best[pid] = {"where": "checkout", "folder": folder, **read_info(folder)}
+        except PluginError:
+            pass  # (not in the clone, or broken there: the installed copy runs)
     for entry in best.values():
         entry["enabled"] = entry["id"] not in off and not entry.get("error")
         entry["web"] = (entry["folder"] / "web" / "plugin.js").is_file()
@@ -161,6 +173,9 @@ class Plugin:
                                        function(settings) -> more instructions for the narration's writer
       plugin.title_instructions(function)
                                        function(settings) -> more instructions for the YouTube title and thumbnail
+      plugin.packaging_evidence(function)
+                                       function(project) -> {"text", "videos", "queries"}: what's on YouTube now, for
+                                       Publish → Search packaging, or None
       plugin.language(code, name, names=None, reader=None, ready=None, fix=None)
                                        a language a comic can be in (read, then translated into English): names, how
                                        its names are written; reader() -> RapidOCR's arguments for its own models
@@ -213,6 +228,10 @@ class Plugin:
     def title_instructions(self, function) -> None:
         from . import youtube
         self._add(youtube.EXTRA, function)
+
+    def packaging_evidence(self, function) -> None:
+        from . import seo
+        self._add(seo.EVIDENCE, function)
 
     def language(self, code: str, name: str, names: str | None = None, reader=None, ready=None, fix=None) -> None:
         from . import ocr, translate

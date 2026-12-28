@@ -32,7 +32,7 @@ import requests
 from . import (activity, anime, auth, bubbles, captions, charscan, claude, claude_code, cloud, cover, credits, editors,
                estimates, focus, outpaint,
                fonts, tall,
-               gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, scenes,
+               gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, reels, scenes,
                script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
 from . import chatterbox
 
@@ -1065,6 +1065,45 @@ def reorder_music(pid: str, files: list[str] = Body(..., embed=True)):
         have = {t["file"]: t for t in p.get("music") or []}
         p["music"] = [have[f] for f in files if f in have] + [t for f, t in have.items() if f not in files]
     return store.update(pid, apply)
+
+
+# ---- the reels' own music and beats (see reels.py) ----
+
+@app.post("/api/projects/{pid}/reels/music")
+async def set_reels_music(pid: str, file: UploadFile):
+    """The track of yours that plays under the reels, in place of the one before."""
+    _project(pid)
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in music.FORMATS:
+        raise HTTPException(400, f"Not an audio file this can play ({', '.join(music.FORMATS)})")
+    folder = store.project_dir(pid) / "reels"
+    folder.mkdir(exist_ok=True)
+    dest = folder / f"own-{uuid.uuid4().hex[:8]}{suffix}"
+    with open(dest, "wb") as out:
+        while chunk := await file.read(1 << 20):
+            out.write(chunk)
+    seconds = music.duration(dest)
+    if seconds <= 4 * music.FADE:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, f"That track can't be read, or is under {4 * music.FADE:g} seconds long")
+
+    def apply(p):
+        rec = p.setdefault("reels", {})
+        old = (rec.get("music") or {}).get("file")
+        if old:
+            (store.project_dir(pid) / old).unlink(missing_ok=True)
+        rec["music"] = {"file": f"reels/{dest.name}", "name": os.path.basename(file.filename), "seconds": round(seconds, 2)}
+        p["settings"]["reels_music"] = "own"
+    return store.update(pid, apply)
+
+
+@app.get("/api/projects/{pid}/reels/beat/{name}")
+def hear_beat(pid: str, name: str):
+    """One of the made beats, to listen to before choosing it."""
+    _project(pid)
+    if name not in reels.BEATS:
+        raise HTTPException(404)
+    return FileResponse(reels.beat(name, store.project_dir(pid) / "reels"))
 
 
 # ---- backdrop video: a file looped behind the panels instead of the blurred sides (video.VideoBg) ----
@@ -3037,8 +3076,9 @@ def open_video(pid: str):
 @app.patch("/api/projects/{pid}/youtube")
 def edit_title(pid: str, title: str | None = Body(None, embed=True),
                description: str | None = Body(None, embed=True),
-               tags: str | list | None = Body(None, embed=True)):
-    """The suggested title, description or tags, as edited by hand at Publish."""
+               tags: str | list | None = Body(None, embed=True),
+               series_desc: str | None = Body(None, embed=True)):
+    """The suggested title, description, tags or series text, as edited by hand at Publish."""
     if not _project(pid).get("youtube"):
         raise HTTPException(404, "No title has been suggested yet")
 
@@ -3047,10 +3087,12 @@ def edit_title(pid: str, title: str | None = Body(None, embed=True),
         if title is not None:
             yt["title"] = title.strip()[:100]
         if description is not None:
-            yt["description"] = description.strip()[:4500]
+            yt["description"] = youtube.fit_description(description, p["settings"])
         if tags is not None:
             items = tags if isinstance(tags, list) else str(tags).split(",")
-            yt["tags"] = [re.sub(r"\s+", " ", str(t)).strip().lstrip("#") for t in items if str(t).strip()][:20]
+            yt["tags"] = youtube.fit_tags(items)
+        if series_desc is not None:
+            p["series_desc"] = series_desc.strip()[:1500]  # (top of every upload's description; youtube.full_description)
 
     return store.update(pid, apply)
 
@@ -3067,6 +3109,7 @@ def upload_data(pid: str):
                                                      and part.get("last") != part.get("first") else "")
                       if part.get("first") else "",
                       "seconds": part.get("seconds"),
+                      "limits": youtube.upload_text(p, part)["limits"],
                       "sheet": youtube.upload_notes(p, part)} for part in parts]}
 
 
