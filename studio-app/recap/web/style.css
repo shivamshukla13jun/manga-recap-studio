@@ -944,6 +944,8 @@ label.button-like:hover { border-color: var(--accent); }
 .reels-list h3 { margin: 10px 0 0; font-size: 14px; }
 .reel { align-items: flex-start; }
 .reel video { width: 150px; aspect-ratio: 9 / 16; border-radius: 8px; background: #000; flex: none; }
+.reel video.reel-peek { width: 240px; aspect-ratio: 16 / 9; object-fit: contain; }
+.reel-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
 .reel input[type="checkbox"] { margin-top: 4px; flex: none; }
 #reels-hear { width: 100%; height: 36px; }
 .seo-out { display: flex; flex-direction: column; gap: 8px; }
@@ -1140,6 +1142,7 @@ body.script-mode .stage-col { padding-top: 22px; }
 .scene-line { font-size: 12px; }
 .scene-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
 .scene-voice button { height: 36px; border-radius: 8px; }
+.scene-voice select.voice-filter { height: 36px; padding: 0 8px; border-radius: 8px; font-size: 12px; max-width: 110px; }
 .pictures-say { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 13px; }
 .say-head { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; align-items: center; justify-content: space-between; }
 .say-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 10px; }

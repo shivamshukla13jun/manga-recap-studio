@@ -43,20 +43,24 @@ SCHEMA = {
 }
 
 INSTRUCTIONS = """You pick the moments of a narrated comic recap that work best as short upright videos (YouTube \
-Shorts, Instagram Reels, TikTok). You get the video's scenes, numbered, with their chapter, time and narration, and \
-the video itself or the scenes' pictures.
+Shorts, Instagram Reels, TikTok) — the clips fans share as "MC badass" edits. You get the video's scenes, numbered, \
+with their chapter, time and narration, and the video itself or the scenes' pictures.
 
-Pick up to {count} moments for each chapter, best first within the chapter. For each one:
+Pick up to {count} moments for each chapter, best first within the chapter — the moments fans clip as "MC badass": \
+{who} dominating a fight, revealing hidden strength, powering up, taking revenge, outsmarting or humiliating an \
+enemy, or landing a cold, savage line. For each one:
 - first_scene and last_scene: the scenes it runs over, one after another and in one chapter. Together they last at \
 most {seconds} seconds (add up the times).
 - It opens on something that stops the scroll: a threat, a reveal, a blow, a betrayal, a shocking line. A viewer who \
 knows nothing of the story understands it, and it ends on a payoff or a cliffhanger, not halfway through a thought.
 - Judge the pictures as well as the words: striking art, faces and action, not empty backgrounds or plain text.
-- title: under 70 characters, a hook that is true to the scene.
+- title: under 70 characters, a hook that sounds like the moment ("He stopped holding back", "They picked the wrong \
+one"), not a recap label.
 - why: one short sentence on what makes it work.
 - hashtags: 3 to 5, without spaces.
 
-Leave a chapter out when nothing in it is strong enough. Don't use a scene twice."""
+A chapter with no strong moment of his can still offer a reveal or a cliffhanger; a chapter with neither is left \
+out. Don't use a scene twice."""
 
 
 def writer(settings: dict) -> str:
@@ -130,9 +134,9 @@ def _listing(rows: list[dict]) -> str:
     return "\n".join(lines).strip()
 
 
-def tidy(data: dict, rows: list[dict], count: int, seconds: float) -> list[dict]:
+def tidy(data: dict, rows: list[dict], count: int, seconds: float, part: dict | None = None) -> list[dict]:
     """The writer's picks as moments: inside one chapter, no longer than asked, no scene twice, at most count for a
-    chapter, in story order."""
+    chapter, in story order. The part's video is kept on each, for the card's Preview button."""
     out, used, per = [], set(), {}
     for m in data.get("moments") or []:
         try:
@@ -151,6 +155,7 @@ def tidy(data: dict, rows: list[dict], count: int, seconds: float) -> list[dict]
         per[r["chapter"]] = per.get(r["chapter"], 0) + 1
         tags = [re.sub(r"[\s#]+", "", str(t)) for t in m.get("hashtags") or []]
         out.append({"id": uuid.uuid4().hex[:8], "chapter": r["chapter"], "name": r["name"],
+                    **({"part": part["video"]} if part else {}),
                     "scenes": [x["id"] for x in rows[a:b + 1]], "start": round(r["start"], 2),
                     "seconds": round(length, 1), "title": _plain(m.get("title"))[:100] or r["name"],
                     "why": _plain(m.get("why"))[:300], "hashtags": ["#" + t for t in dict.fromkeys(tags) if t][:5]})
@@ -265,7 +270,14 @@ def find(project: dict, say=lambda text: None, cancelled=lambda: False) -> list[
     lang = (s.get("narration_language") or "").strip()
     written = ("Hinglish: Hindi in Latin letters, as its viewers type it" if lang.lower().startswith(("hindi", "hinglish"))
                else lang or "English")
-    instructions = (INSTRUCTIONS.format(count=count, seconds=int(seconds)) + (youtube.SAFE if s.get("youtube_safe") else "")
+    # name the lead when he's known ("the protagonist" in his character card, else the first named), so the
+    # picker looks for his moments rather than any strong scene
+    chars = project.get("characters") or []
+    lead = next((c["name"] for c in chars if "protagonist" in (c.get("description") or "").lower()), None) \
+        or next((c["name"] for c in chars if c.get("name") and not c.get("unnamed")), None)
+    who = f"{lead}, the protagonist," if lead else "the protagonist"
+    instructions = (INSTRUCTIONS.format(count=count, seconds=int(seconds), who=who)
+                    + (youtube.SAFE if s.get("youtube_safe") else "")
                     + f"\n\nWrite the titles in {written}, and why in simple English.")
     provider, found = writer(s), []
     for part in parts:
@@ -275,7 +287,7 @@ def find(project: dict, say=lambda text: None, cancelled=lambda: False) -> list[
         text = f'The recap of "{project["name"]}". Its scenes:\n\n{_listing(rows)}'
         data = (_ask_gemini(d / part["video"], d / "render" / "reels", instructions, text, say, cancelled)
                 if provider == "gemini" else _ask_other(project, provider, instructions, text, rows))
-        found += tidy(data, rows, count, seconds)
+        found += tidy(data, rows, count, seconds, part)
     if not found:
         raise RuntimeError("No moments came back. If the script changed since the video was made, make the video "
                            "again first; otherwise try again.")

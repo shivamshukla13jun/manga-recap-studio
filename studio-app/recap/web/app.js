@@ -91,6 +91,10 @@ function el(tag, attrs = {}, ...kids) {
 }
 
 const fileUrl = (rel, v = current.panels_rev || 0) => `/files/${current.id}/${rel}?v=${v}`;
+// the voice filter's presets (server's /api/voice-filters); the fallback shows until the list is in
+let _vfList = [["off", "Off"], ["clean", "Clean"], ["warm", "Warm"], ["bright", "Bright"], ["deep", "Deep"], ["loud", "Loud"]];
+const voiceFilters = () => _vfList;
+api("/api/voice-filters").then((r) => { _vfList = (r.filters || []).map((f) => [f.name, f.label]); }).catch(() => {});
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // Whether a field in box is being typed in or chosen from, which redrawing it would undo (so the redraw waits). A
 // focused button or tick box doesn't count: a dialog gives focus back to the button that opened it (Remove chapter).
@@ -4324,6 +4328,14 @@ function renderReels() {
   if (sig === reelsSig) return;
   reelsSig = sig;
   const byId = new Map(current.panels.map((x) => [x.id, x]));
+  const names = current.chapters.map((c) => c.name);
+  const partOf = (m) => {  // the finished video the moment sits in (older picks didn't keep it: the chapter says)
+    if (m.part) return m.part;
+    const k = current.chapters.findIndex((c) => c.id === m.chapter);
+    const hit = ((current.output || {}).parts || []).find((x) => names.indexOf(x.first) <= k
+      && k <= (names.indexOf(x.last) < 0 ? names.length - 1 : names.indexOf(x.last)));
+    return (hit || current.output || {}).video;
+  };
   const card = (m) => el("div", { class: "trailer-var reel" }, ...[
     m.video ? null : el("input", { type: "checkbox", checked: !reelsOff.has(m.id), title: "Make this one", onchange: (e) => {
       if (e.target.checked) reelsOff.delete(m.id); else reelsOff.add(m.id);
@@ -4338,12 +4350,23 @@ function renderReels() {
       el("span", {}, m.why), el("span", { class: "muted" }, m.hashtags.join(" ")),
       m.video ? el("a", { class: "link", href: fileUrl(encodeURI(m.video.video), m.video.time), download: m.video.video.split("/").pop() }, "Download") : null,
     ].filter(Boolean)),
-    el("button", { class: "ghost small", disabled: busy, onclick: () => {
-      // free the file: a reel that's loaded can't be replaced (Windows)
-      document.querySelectorAll("#reels-list video").forEach((v) => { v.removeAttribute("src"); v.load(); });
-      reelsSig = "";
-      runSteps(["reels"], null, m.video ? "redo" : "missing", { options: { reels: [m.id] } });
-    } }, m.video ? "Make it again" : "Make this one"),
+    el("div", { class: "reel-actions" }, ...[
+      m.video ? null : el("button", { class: "ghost small", title: "Watch this moment in the finished video, before it's made",
+        onclick: (e) => {
+          const pics = e.currentTarget.closest(".reel").querySelector(".trailer-var-pics");
+          const file = partOf(m);
+          if (!file || !pics) return;
+          pics.replaceWith(el("video", { class: "reel-peek", controls: true, autoplay: true,
+            src: `${fileUrl(encodeURI(file))}#t=${m.start},${m.start + m.seconds}` }));
+          e.currentTarget.remove();
+        } }, "▶ Preview"),
+      el("button", { class: "ghost small", disabled: busy, onclick: () => {
+        // free the file: a reel that's loaded can't be replaced (Windows)
+        document.querySelectorAll("#reels-list video").forEach((v) => { v.removeAttribute("src"); v.load(); });
+        reelsSig = "";
+        runSteps(["reels"], null, m.video ? "redo" : "missing", { options: { reels: [m.id] } });
+      } }, m.video ? "Make it again" : "Make this one"),
+    ].filter(Boolean)),
   ].filter(Boolean));
   $("#reels-list").replaceChildren(...current.chapters.flatMap((c) => {
     const mine = moments.filter((m) => m.chapter === c.id);
@@ -4787,8 +4810,18 @@ function sceneCard(g, n, firstInChapter, nextScene) {
     onchange: async (e) => { await editPanel(head.id, { note: e.target.value }); } }) : null;
   const voiceWho = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "your ElevenLabs voice",
   }[globals && globals.voice_provider] || "a Chatterbox voice";
+  const vf = (current.settings || {}).voice_filter || "off";
+  const vfSrc = said.audio && vf !== "off" && said.audio_source !== "recording"
+    ? `/api/projects/${current.id}/voice-preview/${vf}/${encodeURIComponent(said.audio)}?v=${said.audio_rev || 0}` : null;
   const voiceRow = el("div", { class: "scene-voice" },
-    said.audio ? playButton(fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
+    said.audio ? playButton(vfSrc || fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
+    said.audio && said.audio_source !== "recording" ? el("select", { class: "voice-filter",
+      title: "A sound on the voice — Play listens through it, and the video uses it too. Your own recordings are never filtered.",
+      onchange: async (e) => {
+        const p = await api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { voice_filter: e.target.value } });
+        current.settings = p.settings; renderPanels();
+      } },
+      ...voiceFilters().map(([n, l]) => el("option", { value: n, selected: n === vf }, l))) : null,
     el("button", { class: said.audio ? "ghost" : "primary", disabled: !words || busy, title: "Voice this scene's narration",
       onclick: () => runSteps((current.settings.skip_steps || []).includes("voicecheck") ? ["audio"] : ["audio", "voicecheck"], [said.id]) },
       said.audio ? "Make the voice again" : "▶ Make the voice for this scene"),

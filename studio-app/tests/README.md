@@ -23,6 +23,7 @@ Nothing here touches your projects. Each test makes a scratch data folder of its
 | `test_video_settings.py` | Video settings per project, moved from the old app-wide ones; New project's choices |
 | `test_updates.py` | Updates by edition, through a made-up GitHub release: Lite, Full Suite and 0.1.x copies, installed and portable, each pick their own edition's file; a release without it offers none; the label the window, sidebar and Settings show |
 | `test_framing.py` | The part of a piece shown: the art between the bubbles, the writer's boxes checked against it, yours kept, and drawn parts cut where they were drawn |
+| `test_voicefilter.py` | The voice filter: each preset through ffmpeg, the copy cached and refreshed, recordings left alone, the render's signature following the choice |
 | `test_reels.py` | The Reels tab: scenes timed from the subtitles, a writer's picks tidied, Gemini sent the video (made up), and a reel made upright with a beat |
 | `test_unicode.py` | A project and source folder with a non-ASCII character in their names ("꞉", the colon look-alike download tools use): panels, credits, pictures and uploads still saved and read |
 

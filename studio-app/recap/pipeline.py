@@ -19,7 +19,7 @@ import soundfile as sf
 from . import (anime, bubbles, captions, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, magi,
                music, naming, ocr, outpaint, plugins, reels, sources, tall, trailer,
                online_voices, panels, scenes, package, script, store, textless, translate, trim, tts, typeset,
-               video, voicecheck, voiceover, wording, youtube)
+               video, voicecheck, voicefilter, voiceover, wording, youtube)
 
 STEPS = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "voicecheck", "enhance", "video"]
 STEP_LABELS = {
@@ -2010,6 +2010,7 @@ def _scene_item(p, d, g) -> dict | None:
         "effect": _panel_effect(p["settings"], used),
         "audio": d / "audio" / holder["audio"] if holder.get("audio") else None,
         "narration": holder.get("narration", ""),
+        "recorded": holder.get("audio_source") == "recording",  # your voice: the voice filter passes over it
         **({"covers": [cover.boxes(x) for x in used]} if p["settings"].get("youtube_safe") else {}),
     }
 
@@ -2095,6 +2096,7 @@ def _strip_scenes(d, pieces) -> list[dict]:
             out.append({"y0": min(x["y0"] for x in run), "y1": max(x["y1"] for x in run),
                         "enabled": on,
                         "audio": d / "audio" / holder["audio"] if take and holder.get("audio") else None,
+                        "recorded": take and holder.get("audio_source") == "recording",
                         "narration": holder.get("narration", "") if take else ""})
     return out
 
@@ -2204,6 +2206,7 @@ def _video_plan(job, p, d, chapters, doing):
                 intro["narration"] = chapter.get("intro_text") or chapter["name"]
             items = [intro] + items
         if items:
+            voicefilter.apply(items, p["settings"], d)  # the voice filter's copies, recordings passed over
             plan.append({"id": chapter["id"], "name": chapter["name"], "items": items,
                          "weight": max(1.0, estimates.video_seconds(p, {chapter["id"]}))})
     if not plan:
@@ -2846,6 +2849,7 @@ def run_trailer(job):
         job["message"] = f"Rendering the trailer: {what} ({done}/{total})"
         _check(job)
     items = _prepared(p, d, items, prepare, used)
+    voicefilter.apply(items, s, d)  # the trailer's voice is generated: the filter takes it too
     plan = [{"id": "trailer", "name": "Trailer", "items": items, "weight": 60.0}]
 
     def prog(f):
@@ -2908,6 +2912,7 @@ def run_reels(job):
             raise RuntimeError(f"“{m['title']}” has no voiced scenes any more: find the best moments again.")
         items = _prepared(upright, d, items, lambda what, done, total: tell(f"{what} ({done}/{total})"),
                           [x for g in gs for x in g])
+        voicefilter.apply(items, s, d)
 
         def prog(f, k=k):
             job["progress"] = (k + f) / len(todo)

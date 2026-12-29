@@ -41,8 +41,10 @@ check("no scene twice, nothing out of range", len(got) == 3 and got[0]["hashtags
 
 asked = {}
 real = naming._ask
-naming._ask = lambda s, i, blocks, schema, name, task: asked.update(s=s, blocks=blocks) or {"moments": [pick(2, 3)]}
+naming._ask = lambda s, i, blocks, schema, name, task: asked.update(s=s, i=i, blocks=blocks) or {"moments": [pick(2, 3)]}
 store.update(pid, lambda q: q["settings"].update(reels_provider="mistral"))
+store.update(pid, lambda q: q.update(characters=[{"id": "x", "name": "Theo Ragnar",
+                                                "description": "He is the protagonist of the story."}]))
 job = {"id": "j", "project": pid, "cancel": False, "steps": ["reels"], "step": "reels", "only": None, "mode": "missing",
        "chapters": None, "pause": False, "status": "running", "options": {}, "message": "", "progress": 0}
 pipeline.run_reels(job)
@@ -50,6 +52,9 @@ naming._ask = real
 found = store.load(pid)["reels"]["moments"]
 check("another writer gets the pictures, with its own model", asked["s"]["seo_model"] == "mistral-medium-latest"
       and any(b["type"] == "image" for b in asked["blocks"]) and len(found) == 1, found)
+check("the lead's name goes to the picker for his badass moments",
+      "Theo Ragnar" in asked["i"] and "MC badass" in asked["i"], asked["i"][:200])
+check("a moment keeps the video it's in, for the card's Preview", found[0]["part"] == "output/v.mp4")
 check("Reels is never part of Make the recap", "reels" in pipeline.EXTRA_STEPS and "reels" not in pipeline.STEPS)
 
 calls = []

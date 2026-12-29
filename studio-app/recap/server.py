@@ -33,7 +33,7 @@ from . import (activity, anime, auth, bubbles, captions, charscan, claude, claud
                estimates, focus, outpaint,
                fonts, tall,
                gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, reels, scenes,
-               script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
+               script, sources, store, system, translate, tts, updates, video, voicefilter, voiceover, youtube)
 from . import chatterbox
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -3170,6 +3170,29 @@ def redraw_models(provider: str):
         return {"models": youtube.image_models(provider)}
     except cloud.Problem as e:
         raise HTTPException(502, f"Couldn't get the list of models: {e}")
+
+
+@app.get("/api/voice-filters")
+def voice_filters():
+    """The voice filter's presets (voicefilter.PRESETS): the Script page's filter picker's choices."""
+    return {"filters": [{"name": n, "label": label} for n, (label, _) in voicefilter.PRESETS.items()]}
+
+
+@app.get("/api/projects/{pid}/voice-preview/{name}/{file}")
+def voice_preview(pid: str, name: str, file: str):
+    """A line's audio through a voice filter, for listening on the Script page: the filtered copy is
+    the same one the video uses (audio/filtered/), the line's own file is never touched."""
+    _project(pid)
+    if name not in voicefilter.PRESETS or name == "off":
+        raise HTTPException(404, "No such voice filter")
+    src = store.project_dir(pid) / "audio" / file
+    if not src.is_file():
+        raise HTTPException(404)
+    try:
+        out = voicefilter.filtered(src, name, store.project_dir(pid))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return FileResponse(out, headers={"Cache-Control": "no-cache"})
 
 
 # ---- files -----------------------------------------------------------------

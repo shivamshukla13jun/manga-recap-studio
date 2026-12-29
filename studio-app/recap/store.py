@@ -181,6 +181,9 @@ DEFAULT_SETTINGS = {
     # each with "Part N" at the top when shorts_label (video.make_shorts)
     "shorts": 0,
     "shorts_label": True,
+    # a sound on the generated voice (voicefilter.py presets): played on the Script page and put in the
+    # video; lines from your own recording keep the recording as it is
+    "voice_filter": "off",
     # the Reels tab (reels.py): who picks the moments ("": the script writer, or Gemini when it can't be asked), how
     # many for each chapter and how long at most, the beat under them (reels.BEATS, "own" or "off") and its volume
     "reels_provider": "",
