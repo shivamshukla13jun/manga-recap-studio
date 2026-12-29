@@ -51,7 +51,7 @@ Turn on **Background music** in New project (The video), or **Play music under t
 
 ## Captions in the video
 
-**Captions in the video** (New project, The video; or the Video stage's panel → Captions and Shorts) draws the narration into the picture a few words at a time, the way CapCut's auto-captions look on Shorts and TikTok, with the word being said picked out. The subtitles file (`.srt`) is made either way.
+**Captions in the video** (New project, The video; or the Video stage's panel → Captions) draws the narration into the picture a few words at a time, the way CapCut's auto-captions look on Shorts and TikTok, with the word being said picked out. The subtitles file (`.srt`) is made either way.
 
 - **CapCut classic**: bold white capitals with a black outline and a soft shadow, up to three words at a time, the word being said in colour and popping up a little; each new set of words rises into place.
 - **Highlight box**: the same capitals, up to four words, with a rounded box in colour behind the word being said.
@@ -63,12 +63,18 @@ Turn on **Background music** in New project (The video), or **Play music under t
 
 ## Shorts
 
-**Shorts** (New project, The video: **Also cut it into Shorts**; or the Video stage's panel → Captions and Shorts → **Cut into Shorts**) cuts the finished video into parts of up to 1 minute, 90 seconds or 3 minutes, saved in the output folder's `shorts` folder (`Solo Leveling - Short 01.mp4` and on); the Video stage lists them under the player (**Whole video**, **1**, **2**…) to watch.
+The **Shorts** tab, beside Video, makes the whole recap into Shorts of up to 1 minute, 90 seconds or 3 minutes, **always in portrait (1080 × 1920 at 1080p)**, whatever the video's own format. **Make the Shorts** makes them from the finished video's chapters; the tab's panel → **Make them with the video** (or New project, The video: **Also make Shorts of it, in portrait**) makes them each time the video is. They're saved in the output folder's `shorts` folder (`Solo Leveling - Short 01.mp4` and on).
 
+- **A landscape video** has its chapters drawn again upright for them, which takes about as long as the video did the first time. They're kept, so after that only changed chapters are drawn.
+- **Sound**: the voice and the video's music, or silent, to add a song in the YouTube app.
 - **Where it's cut**: each Short is as long as it can be and ends in the middle of a pause between two narration lines, never mid-sentence (and never in its first 40%, so none is very short; the last one is what's left). The 11-minute sample made 13 one-minute Shorts: 12 of 48 to 59 seconds, and a last one of 20.
-- **"Part 1", "Part 2"…** in big white capitals at the top of each, unless **"Part 1", "Part 2"… at the top of each** is turned off (the Video stage's panel → **Captions and Shorts**).
-- They're cut from the finished video, so the captions and background music come with them. Each is encoded again (the cuts don't fall on the video's keyframes): about a minute for the 13. Shorts made before for the same video are replaced.
-- **Portrait** suits Shorts, TikTok and Reels best; a landscape video's Shorts stay landscape. YouTube takes Shorts of up to 3 minutes.
+- **"Part 1", "Part 2"…** in big white capitals at the top of each, unless **"Part 1", "Part 2"… at the top of each** is turned off (the Shorts tab's panel).
+- The captions and background music come with them. Shorts made before for the same video are replaced.
+- YouTube takes Shorts of up to 3 minutes.
+
+## Each chapter's folder
+
+Every render also saves each chapter on its own, in the output folder's `chapters` folder: `chapters\Chapter 1` has its video, subtitles (`.srt`), narration (`.wav`), `script.txt`, each line's voice (`voice`) and the pictures its scenes show (`pictures`). The numbers match: line 007 of the script is `voice\007.wav` and `pictures\007-1.png`. A chapter that hasn't changed since the last render is left as it is, and files of your own in those folders stay. They take about as much disk space again as the whole video, plus the pictures. A test render doesn't make them.
 
 ## Export for video editors
 

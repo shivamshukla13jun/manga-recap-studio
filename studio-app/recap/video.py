@@ -1376,7 +1376,7 @@ def render_chapters(chapters, split, out_dir: Path, cache_dir: Path, settings, p
     happening.
     progress(fraction) shares the bar between drawing and joining by how long each should take: join_cost
     is how long joining a second of video takes, as a share of drawing one.
-    Returns {"parts": [...], "made": n, "reused": n, "joined": seconds of video joined, "join_time": seconds}."""
+    Returns {"parts": [...], "pieces": [each chapter's base], "made": n, "reused": n, "joined": seconds of video joined, "join_time": seconds}."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError(FFMPEG_MISSING)
@@ -1440,7 +1440,7 @@ def render_chapters(chapters, split, out_dir: Path, cache_dir: Path, settings, p
     _clean_cache(cache_dir, {chapters[i]["id"]: bases[i].name for i in order})
     if progress:
         progress(1.0)
-    return {"parts": outs, "made": made, "reused": reused, "joined": sum(seconds),
+    return {"parts": outs, "pieces": [bases[i] for i in order], "made": made, "reused": reused, "joined": sum(seconds),
             "join_time": time.monotonic() - started}
 
 
@@ -1600,17 +1600,20 @@ def _run(cmd, cancelled=None):
                 raise InterruptedError("cancelled")
 
 
-def make_shorts(part: dict, settings, progress=None, cancelled=None) -> list[Path]:
+def make_shorts(part: dict, settings, progress=None, cancelled=None, stem: str | None = None,
+                folder: Path | None = None) -> list[Path]:
     """Cut a joined video (a part from render_chapters) into Shorts of at most settings["shorts"] seconds
     (short_spans), in a "shorts" folder beside it: "<stem> - Short 01.mp4" and on, with "Part N" at the top
     when shorts_label. The video is encoded again (cuts fall between keyframes); captions and music come
-    with it. Shorts made before for the same video are deleted first. progress(fraction)."""
+    with it, unless shorts_sound is "silent". Shorts made before for the same video are deleted first. stem and
+    folder: named and put otherwise than after the video. progress(fraction)."""
     ffmpeg = find_ffmpeg()
     most = float(settings.get("shorts") or 0)
     video = Path(part["video"])
-    folder = video.parent / "shorts"
+    folder = folder or video.parent / "shorts"
     folder.mkdir(parents=True, exist_ok=True)
-    stem = video.stem
+    stem = stem or video.stem
+    sound = ["-an"] if settings.get("shorts_sound") == "silent" else ["-map", "0:a?", "-c:a", "aac", "-b:a", "192k"]
     for old in folder.glob(f"{glob_escape(stem)} - Short *.mp4"):
         old.unlink(missing_ok=True)
     spans = short_spans(part.get("lines") or [], float(part["seconds"]), most)
@@ -1631,8 +1634,8 @@ def make_shorts(part: dict, settings, progress=None, cancelled=None) -> list[Pat
         try:
             for enc in list(encoders):
                 code, err = _run([ffmpeg, "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
-                                  "-i", str(video), *picture, "-map", "0:a?", *enc, "-pix_fmt", output_pix_fmt(enc),
-                                  "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(tmp)], cancelled)
+                                  "-i", str(video), *picture, *enc, "-pix_fmt", output_pix_fmt(enc),
+                                  *sound, "-movflags", "+faststart", str(tmp)], cancelled)
                 if code == 0:
                     break
                 encoders = [e for e in encoders if e is not enc]  # (the GPU one wouldn't start: the CPU from now on)

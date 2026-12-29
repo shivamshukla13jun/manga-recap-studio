@@ -17,13 +17,3 @@ Each chapter's **🎙** button (hover its row in the Chapters stage's list; it s
 - The dialog shows how many lines were found and what share of the script's words were heard, lists the lines to check (heard poorly, or not found), and anything said that isn't in the script. Names and unusual words aren't in the recognizer's vocabulary, so a line with them shows fewer words heard even when it was read right. At Script and voice, a recorded line shows 🎙 and its share beside its voice.
 - A line that wasn't read keeps the voice it had (the gap where it would be is used only if there's speech in it), so run Voice for it, or record again. **Voice** never replaces lines from your recording, even with Redo. Editing a recorded line's narration drops its clip, since it no longer matches. **Remove the recording** deletes it and its clips.
 - Tested with a made-up recording (a generated voice reading a 12-line chapter as an MP3, one line left out and a sentence added, with room noise): it was split in about 5 seconds; the 11 lines read were found, 89–100% of their words heard, each clip within 0.25 s of the line's length and holding its own line when listened to again; the line left out was listed as not found, and the added sentence as said but not in the script.
-
-## A sound on the voice
-
-An open scene's voice row has a **filter** picker (Off, Clean, Warm, Bright, Deep, Loud): **Play** listens to the
-line through it, and the same one is put in the video — on the voice, the trailer and the reels. It's for trying
-sounds out: Clean takes rumble and hiss off the edges and evens the loudness, Warm rounds it with a little bass,
-Bright lifts the speech frequencies, Deep pushes the bass and softens the top, Loud squeezes it hard for Shorts.
-The filtered copy is a separate file (the project's `audioiltered` folder), so the voice as it was made is never
-changed, and a line re-voiced is filtered again on its own. Lines from your own recording aren't filtered — the
-recording is already your voice, kept as you recorded it.

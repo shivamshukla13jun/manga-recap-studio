@@ -66,10 +66,10 @@ def find(img: np.ndarray) -> list[tuple[float, float, float, float, int]]:
     return [(*map(float, b), int(k)) for b, k in zip(boxes[0][keep], labels[0][keep])]
 
 
-def zones(pages: list[np.ndarray], cancelled=None) -> tuple[np.ndarray, np.ndarray]:
+def zones(pages: list[np.ndarray], cancelled=None, finds: list | None = None) -> tuple[np.ndarray, np.ndarray]:
     """For a strip of pages of one width (top to bottom): the rows not to cut where a band is mostly one colour
     (bubbles and text), and the rows not to cut even where flat (text: a borderless caption's lines have flat rows
-    between them)."""
+    between them). finds: a list that gets each find, as find() gives it, in the strip's rows."""
     W = pages[0].shape[1]
     offsets = np.cumsum([0] + [im.shape[0] for im in pages])
     H = int(offsets[-1])
@@ -83,7 +83,9 @@ def zones(pages: list[np.ndarray], cancelled=None) -> tuple[np.ndarray, np.ndarr
             top = max(0, bottom - side)
         window = np.vstack([im[max(top, offsets[k]) - offsets[k]:min(bottom, offsets[k + 1]) - offsets[k]]
                             for k, im in enumerate(pages) if offsets[k] < bottom and offsets[k + 1] > top])
-        for _, y0, _, y1, kind in find(window):
+        for x0, y0, x1, y1, kind in find(window):
+            if finds is not None:
+                finds.append((x0, top + y0, x1, top + y1, kind))
             rows = slice(max(0, top + int(y0) - MARGIN), min(H, top + int(np.ceil(y1)) + MARGIN))
             keep[rows] = True
             if kind != BUBBLE:

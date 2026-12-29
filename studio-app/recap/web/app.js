@@ -91,10 +91,6 @@ function el(tag, attrs = {}, ...kids) {
 }
 
 const fileUrl = (rel, v = current.panels_rev || 0) => `/files/${current.id}/${rel}?v=${v}`;
-// the voice filter's presets (server's /api/voice-filters); the fallback shows until the list is in
-let _vfList = [["off", "Off"], ["clean", "Clean"], ["warm", "Warm"], ["bright", "Bright"], ["deep", "Deep"], ["loud", "Loud"]];
-const voiceFilters = () => _vfList;
-api("/api/voice-filters").then((r) => { _vfList = (r.filters || []).map((f) => [f.name, f.label]); }).catch(() => {});
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // Whether a field in box is being typed in or chosen from, which redrawing it would undo (so the redraw waits). A
 // focused button or tick box doesn't count: a dialog gives focus back to the button that opened it (Remove chapter).
@@ -433,9 +429,9 @@ function newPageBody(page, body) {
       el("div", { class: "np-checks" },
         check("background_music", "Background music", { title: "Your own tracks, added at the project's Video stage: they play in " +
           "turn until the video ends, evened out in loudness. Use music you're allowed to put on YouTube." }),
-        el("label", { class: "check", title: "Cut where a line ends, with \"Part 1\", \"Part 2\"… at the top. Portrait suits Shorts, TikTok and Reels best." },
+        el("label", { class: "check", title: "Cut where a line ends, with \"Part 1\", \"Part 2\"… at the top. Always in portrait, whatever the video is." },
           el("input", { type: "checkbox", checked: !!Number(s.shorts), onchange: (e) => { s.shorts = e.target.checked ? 60 : 0; renderNew(); } }),
-          " Also cut it into Shorts"),
+          " Also make Shorts of it, in portrait"),
         check("suggest_title", "Suggest a title and thumbnail", { title: "One request — by the writer chosen in " +
           "Settings → Title and search packaging (the helper's or the script writer's by default) — picks a clickbait title " +
           "(and a few others), one or two pictures for the thumbnail and its labels, and researches the video's search " +
@@ -788,7 +784,6 @@ function renderCaptionsBox() {
   renderCaptionsFont(on ? s.captions_font || "Arial Black" : null);
   const src = on ? captionsPreview(s, current.id) : "";
   if (on && $("#captions-preview").dataset.src !== src) $("#captions-preview").src = $("#captions-preview").dataset.src = src;
-  $("#shorts-label-row").hidden = !Number(s.shorts);
 }
 
 // On Linux, the font that stands in for the chosen one (fonts.py)
@@ -1821,7 +1816,7 @@ function bindProjectInput(input) {
     if (input.dataset.key === "youtube_safe") renderPanels();
     if (input.dataset.key === "language") render();  // (the Translate step, the translation at Script and voice)
     if (input.closest("#music-box")) renderMusic();
-    if (input.closest("#reels-box")) renderReels();
+    if (input.closest("#shorts-box")) renderShorts();
     if (input.closest("#captions-box") || input.dataset.key === "orientation") renderCaptionsBox();
     if (input.closest("#video-settings") || input.closest("#tall-box")) {  // (the split rows, the tall-panel part row, the time left)
       renderSettings();
@@ -4164,7 +4159,7 @@ function renderYouTube() {
   $("#yt-ai-setup").textContent = current.settings.redraw_thumbnail && why ? ` Before it can, ${why}.` : "";
   renderUpload();
   renderTrailer();
-  renderReels();
+  renderShorts();
   renderSeo();
   if (!yt) return;
   const src = fileUrl(yt.file, Math.round(yt.created || 0));
@@ -4302,101 +4297,32 @@ $("#trailer-write").addEventListener("click", () => {
   runSteps(["trailer"], null, "missing");
 });
 
-// ---- the Reels tab (reels.py): the moments found, by chapter, each to tick and make ----
-const reelsOff = new Set();  // the moments unticked
-let reelsSig = "";  // the list is drawn again only when it changed, so a reel that's playing isn't cut off
+// ---- the Shorts tab (pipeline.run_shorts): the video as Shorts, always in portrait ----
+let shownShort = 0;  // the one in the player
 
-function renderReels() {
-  const rec = current.reels || {}, moments = rec.moments || [], s = current.settings;
-  const busy = !!(current.job && ACTIVE.includes(current.job.status));
-  const todo = moments.filter((m) => !m.video && !reelsOff.has(m.id));
-  $("#reels-find").textContent = moments.length ? "Find moments again" : "Find the best moments";
-  $("#reels-find").disabled = busy;
-  $("#reels-make").hidden = !moments.some((m) => !m.video);
-  $("#reels-make").disabled = busy || !todo.length;
-  $("#reels-make").textContent = `Make ${plural(todo.length, "reel")}`;
-  $("#reels-folder").hidden = !moments.some((m) => m.video);
-  $("#reels-note").textContent = !current.output ? "Make the video first: the moments are picked from the finished one."
-    : rec.by ? `Picked by ${rec.by}.` : "";
-  const own = rec.music, music = s.reels_music;
-  $("#reels-music-name").textContent = own ? own.name : music === "own" ? "Add your track: until then the reels have no music." : "";
-  const hear = music === "own" ? (own ? fileUrl(encodeURI(own.file)) : "")
-    : music === "off" ? "" : `/api/projects/${current.id}/reels/beat/${music}`;
-  $("#reels-hear").hidden = !hear;
-  if (hear && $("#reels-hear").getAttribute("src") !== hear) $("#reels-hear").setAttribute("src", hear);
-  const sig = JSON.stringify([current.id, moments, busy, [...reelsOff]]);
-  if (sig === reelsSig) return;
-  reelsSig = sig;
-  const byId = new Map(current.panels.map((x) => [x.id, x]));
-  const names = current.chapters.map((c) => c.name);
-  const partOf = (m) => {  // the finished video the moment sits in (older picks didn't keep it: the chapter says)
-    if (m.part) return m.part;
-    const k = current.chapters.findIndex((c) => c.id === m.chapter);
-    const hit = ((current.output || {}).parts || []).find((x) => names.indexOf(x.first) <= k
-      && k <= (names.indexOf(x.last) < 0 ? names.length - 1 : names.indexOf(x.last)));
-    return (hit || current.output || {}).video;
-  };
-  const card = (m) => el("div", { class: "trailer-var reel" }, ...[
-    m.video ? null : el("input", { type: "checkbox", checked: !reelsOff.has(m.id), title: "Make this one", onchange: (e) => {
-      if (e.target.checked) reelsOff.delete(m.id); else reelsOff.add(m.id);
-      renderReels();
-    } }),
-    m.video ? el("video", { src: fileUrl(encodeURI(m.video.video), m.video.time), controls: true, preload: "metadata" })
-      : el("div", { class: "trailer-var-pics" }, ...m.scenes.slice(0, 4).map((id) => byId.get(id)).filter(Boolean)
-        .map((x) => el("img", { src: fileUrl(`panels/${x.file}`), loading: "lazy" }))),
-    el("div", { class: "trailer-var-body" }, ...[
-      el("b", {}, m.title),
-      el("span", { class: "muted" }, `${plural(m.scenes.length, "scene")} · ${Math.round(m.video ? m.video.seconds : m.seconds)} s · at ${clock(m.start)} in the video`),
-      el("span", {}, m.why), el("span", { class: "muted" }, m.hashtags.join(" ")),
-      m.video ? el("a", { class: "link", href: fileUrl(encodeURI(m.video.video), m.video.time), download: m.video.video.split("/").pop() }, "Download") : null,
-    ].filter(Boolean)),
-    el("div", { class: "reel-actions" }, ...[
-      m.video ? null : el("button", { class: "ghost small", title: "Watch this moment in the finished video, before it's made",
-        onclick: (e) => {
-          const pics = e.currentTarget.closest(".reel").querySelector(".trailer-var-pics");
-          const file = partOf(m);
-          if (!file || !pics) return;
-          pics.replaceWith(el("video", { class: "reel-peek", controls: true, autoplay: true,
-            src: `${fileUrl(encodeURI(file))}#t=${m.start},${m.start + m.seconds}` }));
-          e.currentTarget.remove();
-        } }, "▶ Preview"),
-      el("button", { class: "ghost small", disabled: busy, onclick: () => {
-        // free the file: a reel that's loaded can't be replaced (Windows)
-        document.querySelectorAll("#reels-list video").forEach((v) => { v.removeAttribute("src"); v.load(); });
-        reelsSig = "";
-        runSteps(["reels"], null, m.video ? "redo" : "missing", { options: { reels: [m.id] } });
-      } }, m.video ? "Make it again" : "Make this one"),
-    ].filter(Boolean)),
-  ].filter(Boolean));
-  $("#reels-list").replaceChildren(...current.chapters.flatMap((c) => {
-    const mine = moments.filter((m) => m.chapter === c.id);
-    return mine.length ? [el("h3", {}, c.name), ...mine.map(card)] : [];
-  }));
+// Shorts made before they were always portrait are as the video was
+const shortsUpright = (out) => !!out.shorts_portrait || current.settings.orientation === "portrait";
+
+function renderShorts() {
+  const out = current.output, list = (out && out.shorts) || [];
+  $("#shorts-make").textContent = list.length ? "Make the Shorts again" : "Make the Shorts";
+  $("#shorts-make").disabled = !out || !!(current.job && ACTIVE.includes(current.job.status));
+  $("#shorts-folder").hidden = $("#shorts-out").hidden = !list.length;
+  $("#shorts-note").textContent = !out ? "Make the video first." : !list.length ? ""
+    : shortsUpright(out) ? `${plural(list.length, "Short")}, in portrait` : "These are landscape, from before. Make them again to get them in portrait.";
+  if (!list.length) return $("#shorts-player").removeAttribute("src");
+  if (shownShort >= list.length) shownShort = 0;
+  const src = fileUrl(encodeURI(list[shownShort]), Math.round(out.shorts_time || out.time || 0));
+  if ($("#shorts-player").getAttribute("src") !== src) $("#shorts-player").setAttribute("src", src);
+  $("#shorts-download").href = src;
+  $("#shorts-download").textContent = `Download Short ${shownShort + 1}`;
+  $("#shorts-list").replaceChildren(...list.map((x, k) => el("button", { type: "button",
+    class: k === shownShort ? "ghost small on" : "ghost small", title: x.split("/").pop(),
+    onclick: () => { shownShort = k; renderShorts(); } }, String(k + 1))));
 }
 
-$("#reels-find").addEventListener("click", () => {
-  if (!current.output) return notify("The moments are picked from the finished video: make the video first.", "No video yet");
-  runSteps(["reels"], null, "missing");
-});
-$("#reels-make").addEventListener("click", () => runSteps(["reels"], null, "missing", { options: {
-  reels: current.reels.moments.filter((m) => !m.video && !reelsOff.has(m.id)).map((m) => m.id) } }));
-$("#reels-folder").addEventListener("click", () => $("#open-folder").click());
-$("#reels-music-add").addEventListener("click", () => $("#reels-music-file").click());
-$("#reels-music-file").addEventListener("change", async (e) => {
-  const file = e.target.files[0], id = current.id;
-  e.target.value = "";
-  if (!file) return;
-  const fd = new FormData();
-  fd.append("file", file);
-  try {
-    const p = await api(`/api/projects/${id}/reels/music`, { method: "POST", body: fd });
-    if (!current || current.id !== id) return;
-    current.reels = p.reels;
-    current.settings = p.settings;
-    renderSettings();
-    renderReels();
-  } catch (err) { notify(err.message); }
-});
+$("#shorts-make").addEventListener("click", () => runSteps(["shorts"], null, "missing"));
+$("#shorts-folder").addEventListener("click", () => $("#open-folder").click());
 
 async function saveYoutube(fields) {
   try {
@@ -4810,18 +4736,8 @@ function sceneCard(g, n, firstInChapter, nextScene) {
     onchange: async (e) => { await editPanel(head.id, { note: e.target.value }); } }) : null;
   const voiceWho = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "your ElevenLabs voice",
   }[globals && globals.voice_provider] || "a Chatterbox voice";
-  const vf = (current.settings || {}).voice_filter || "off";
-  const vfSrc = said.audio && vf !== "off" && said.audio_source !== "recording"
-    ? `/api/projects/${current.id}/voice-preview/${vf}/${encodeURIComponent(said.audio)}?v=${said.audio_rev || 0}` : null;
   const voiceRow = el("div", { class: "scene-voice" },
-    said.audio ? playButton(vfSrc || fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
-    said.audio && said.audio_source !== "recording" ? el("select", { class: "voice-filter",
-      title: "A sound on the voice — Play listens through it, and the video uses it too. Your own recordings are never filtered.",
-      onchange: async (e) => {
-        const p = await api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { voice_filter: e.target.value } });
-        current.settings = p.settings; renderPanels();
-      } },
-      ...voiceFilters().map(([n, l]) => el("option", { value: n, selected: n === vf }, l))) : null,
+    said.audio ? playButton(fileUrl(`audio/${said.audio}`, said.audio_rev), said.duration) : null,
     el("button", { class: said.audio ? "ghost" : "primary", disabled: !words || busy, title: "Voice this scene's narration",
       onclick: () => runSteps((current.settings.skip_steps || []).includes("voicecheck") ? ["audio"] : ["audio", "voicecheck"], [said.id]) },
       said.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
@@ -5586,7 +5502,7 @@ const stored = (key) => { try { return localStorage.getItem(key); } catch { retu
 const store = (key, value) => { try { localStorage.setItem(key, value); } catch { /* not remembered */ } };
 let tab = stored("tab") || "chapters";
 
-const STAGE_NAMES = { chapters: "Chapters", characters: "Characters", script: "Script and voice", video: "Video", reels: "Reels", youtube: "Publish" };
+const STAGE_NAMES = { chapters: "Chapters", characters: "Characters", script: "Script and voice", video: "Video", shorts: "Shorts", youtube: "Publish" };
 function showTab(name) {
   if (!STAGE_NAMES[name]) name = "chapters";  // (a tab remembered from an older page: Project settings, Prompt)
   tab = name;
@@ -5758,8 +5674,8 @@ function renderOverview() {
   stage("script", !found ? "Not started" : `${written} of ${n} written · ${voiced} of ${n} voiced` + (toCheck ? ` · ${toCheck} to check` : ""),
     n && written === n && voiced === n && !toCheck);
   stage("video", out ? (seconds ? `Made · ${lengthText(seconds)}` : "Made") : "Not made yet", !!out);
-  const reels = (current.reels && current.reels.moments) || [], reelsMade = reels.filter((m) => m.video).length;
-  stage("reels", reelsMade ? `${plural(reelsMade, "reel")} made` : reels.length ? `${plural(reels.length, "moment")} found` : "Optional, from the video", reelsMade > 0);
+  const cuts = (out && out.shorts) || [], upright = cuts.length > 0 && shortsUpright(out);
+  stage("shorts", upright ? `${plural(cuts.length, "Short")} made` : cuts.length ? "Landscape: make them again" : "Optional, in portrait", upright);
   stage("youtube", current.youtube ? "Title and thumbnail ready" : current.settings.suggest_title ? "Title after the script" : "Nothing suggested", !!current.youtube);
   $("#go").textContent = !n ? "Add chapters" : !found ? "Make the recap" : voiced === n && out ? "Make the video again" : "Continue the recap";
   const s = current.settings, kind = kindOf(s);
@@ -5771,7 +5687,7 @@ function renderOverview() {
 }
 // the stage each of the pipeline's steps belongs to (renderOverview)
 const STAGE_OF_STEP = { download: "chapters", panels: "chapters", ocr: "chapters", translate: "chapters", characters: "characters",
-  script: "script", audio: "script", title: "youtube", video: "video", reels: "reels" };
+  script: "script", audio: "script", title: "youtube", video: "video", shorts: "shorts" };
 
 // The rendered video, or its parts (Settings → Video → Split into parts), with each one's subtitles
 // and YouTube chapter list; and the last export for video editors.
@@ -5779,8 +5695,6 @@ let shownPart = 0;
 
 const lengthText = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `${Math.max(1, Math.round(s / 60))} min`);
 const sizeText = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
-
-let shownShort = -1;  // the Short in the player (-1: the video itself)
 
 function renderOutput() {
   const out = current.output;
@@ -5792,8 +5706,6 @@ function renderOutput() {
     ` · ${sizeText(pk.size)} · saved ${new Date(pk.time * 1000).toLocaleString()}`));
   for (const x of ["#player", "#srt-link", "#chapters-link"]) $(x).hidden = !out;
   $("#video-empty").hidden = !!out;
-  const shorts = (out && out.shorts) || [];
-  $("#output-shorts").hidden = !shorts.length;
   if (!out) {
     $("#player").removeAttribute("src");
     $("#player").removeAttribute("poster");
@@ -5802,29 +5714,23 @@ function renderOutput() {
   }
   const parts = out.parts && out.parts.length ? out.parts : [{ video: out.video, srt: out.srt }];
   if (shownPart >= parts.length) shownPart = 0;
-  if (shownShort >= shorts.length) shownShort = -1;
   const part = parts[shownPart];
-  const src = `/files/${current.id}/${encodeURI(shownShort >= 0 ? shorts[shownShort] : part.video)}?t=${out.time}`;
+  const src = `/files/${current.id}/${encodeURI(part.video)}?t=${out.time}`;
   if (!$("#player").src.endsWith(src)) $("#player").src = src;
-  // the thumbnail as the player's poster (the video's first frame is often black), not for a Short (portrait)
+  // the thumbnail as the player's poster (the video's first frame is often black)
   const yt = current.youtube;
-  if (yt && yt.file && shownShort < 0) $("#player").poster = fileUrl(yt.file, Math.round(yt.created || 0));
+  if (yt && yt.file) $("#player").poster = fileUrl(yt.file, Math.round(yt.created || 0));
   else $("#player").removeAttribute("poster");
   $("#srt-link").href = fileUrl(encodeURI(part.srt), out.time);
   $("#video-download").hidden = !(env && env.server);
   $("#video-download").href = src;
-  $("#video-download").textContent = shownShort >= 0 ? `Download Short ${shownShort + 1}` : parts.length > 1 ? `Download part ${shownPart + 1}` : "Download the video";
+  $("#video-download").textContent = parts.length > 1 ? `Download part ${shownPart + 1}` : "Download the video";
   $("#chapters-link").hidden = !part.chapters;
   if (part.chapters) $("#chapters-link").href = fileUrl(encodeURI(part.chapters), out.time);
   $("#output-parts").replaceChildren(...(parts.length > 1 ? parts.map((x, k) => el("button", {
-    type: "button", class: k === shownPart && shownShort < 0 ? "ghost small on" : "ghost small", "aria-pressed": k === shownPart ? "true" : "false",
-    onclick: () => { shownPart = k; shownShort = -1; renderOutput(); },
+    type: "button", class: k === shownPart ? "ghost small on" : "ghost small", "aria-pressed": k === shownPart ? "true" : "false",
+    onclick: () => { shownPart = k; renderOutput(); },
   }, `Part ${k + 1}: ${x.first}${x.last !== x.first ? ` to ${x.last}` : ""} (${lengthText(x.seconds)})`)) : []));
-  $("#output-shorts").replaceChildren(el("span", { class: "muted" }, `${plural(shorts.length, "Short")}:`),
-    ...(shorts.length ? [el("button", { type: "button", class: shownShort < 0 ? "ghost small on" : "ghost small",
-      onclick: () => { shownShort = -1; renderOutput(); } }, "Whole video")] : []),
-    ...shorts.map((x, k) => el("button", { type: "button", class: k === shownShort ? "ghost small on" : "ghost small",
-      title: x.split("/").pop(), onclick: () => { shownShort = k; renderOutput(); } }, String(k + 1))));
   // the last silent test render (Test render — no voice), beside its button
   const pv = current.preview;
   $("#preview-link").hidden = !pv;

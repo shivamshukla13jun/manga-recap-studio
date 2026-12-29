@@ -8,6 +8,7 @@ import sys
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import time
 import traceback
 import uuid
@@ -16,10 +17,10 @@ import cv2
 import numpy as np
 import soundfile as sf
 
-from . import (anime, bubbles, captions, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, magi,
-               music, naming, ocr, outpaint, plugins, reels, sources, tall, trailer,
+from . import (anime, bubbles, captions, chapterfiles, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, grouping, magi,
+               music, naming, ocr, outpaint, plugins, sources, tall, trailer,
                online_voices, panels, scenes, package, script, store, textless, translate, trim, tts, typeset,
-               video, voicecheck, voicefilter, voiceover, wording, youtube)
+               video, voicecheck, voiceover, wording, youtube)
 
 STEPS = ["panels", "ocr", "translate", "characters", "script", "title", "audio", "voicecheck", "enhance", "video"]
 STEP_LABELS = {
@@ -43,11 +44,11 @@ STEP_LABELS = {
     "download": "Getting chapters",
     "trailer": "Series trailer",
     "seo": "Researching the packaging",
-    "reels": "Reels",
+    "shorts": "Making the Shorts",
 }
 # run on their own, never part of Run all
 EXTRA_STEPS = ["scan", "editors", "voiceover", "package", "credits", "names", "boxes", "download",
-               "trailer", "seo", "reels"]
+               "trailer", "seo", "shorts"]
 
 jobs: dict[str, dict] = {}
 _queue: "queue.Queue[str]" = queue.Queue()
@@ -259,7 +260,12 @@ def run_panels(job):
     if _skip_done(job):  # only chapters with no panels yet, or whose panel images went missing
         has_panels = {x["chapter"] for x in p["panels"]}
         broken = {x["chapter"] for x in p["panels"] if not (d / "panels" / x["file"]).exists()}
+        grouped = _group_scenes(job, p, [c for c in chapters if c["id"] in has_panels and c["id"] not in broken])
         chapters = [c for c in chapters if c["id"] not in has_panels or c["id"] in broken]
+        if grouped:
+            job["note"] = f"Put each conversation in one scene in {grouped} chapter{'s' if grouped != 1 else ''}"
+            if not chapters:
+                return
         if not chapters:
             return _nothing_to_do(job, "every chapter already has panels")
     total_pages = sum(1 for x in p["pages"] if x["chapter"] in {c["id"] for c in chapters})
@@ -271,7 +277,7 @@ def run_panels(job):
         layout = s["layout"]
         if layout == "auto":
             layout = "webtoon" if panels.is_webtoon([(x["w"], x["h"]) for x in pages]) else "pages"
-        found = []
+        found, looks, grouped = [], [], False
         around = layout == "webtoon" and bubbles.installed()  # cut around speech bubbles (the bubble finder)
         # new images get fresh file names, so the old panels stay intact until the switch-over
         run_tag = uuid.uuid4().hex[:6]
@@ -298,6 +304,10 @@ def run_panels(job):
                     add(piece["page"], piece["crop"], joined=piece["group"] == prev_group)
                     found[-1]["y0"], found[-1]["y1"] = piece["y0"], piece["y1"]
                     prev_group = piece["group"]
+                    looks.append(piece.get("look"))
+                if found and around and s.get("group_scenes", True):  # a conversation is one scene; bare bubbles are left out
+                    grouping.group(found, looks, pages[0]["w"], not _scrolls(s, pages))
+                    grouped = True
             else:
                 for pi, page in enumerate(pages):
                     _check(job)
@@ -308,12 +318,13 @@ def run_panels(job):
                             found[-1]["box"] = [int(x), int(y), int(w), int(h)]  # where it sits on its page
                     report(pi + 1)
 
-            def apply(proj, cid=cid, found=found, around=around):
+            def apply(proj, cid=cid, found=found, around=around, grouped=grouped):
                 proj["panels"] = [x for x in proj["panels"] if x["chapter"] != cid] + found
                 proj["panels_rev"] = int(time.time())
                 for c in proj["chapters"]:  # new pieces: Magi's speakers have to be found again
                     if c["id"] == cid:
                         c.pop("magi_done", None)
+                        c["grouped"] = grouped
                         if around:  # how it was cut, for matching its pieces again (recover_strip_positions)
                             c["cut_around_bubbles"] = True
                         else:
@@ -405,13 +416,16 @@ def _strip_pieces(p, pages, job=None, report=None, with_groups=False, middle_cut
     chapter) and y0/y1: its rows in the chapter strip, with every page scaled to the
     chapter's first page width (the strip the scrolling video shows). middle_cuts: cut as
     versions before 0.1.7 did (panels.detect_strip). around_bubbles: no cuts through the speech
-    bubbles the bubble finder finds (bubbles.py)."""
+    bubbles the bubble finder finds (bubbles.py), and each piece's "look" (grouping.measure)."""
     width = pages[0]["w"]
     out, groups, offset, gbase = [], [], 0.0, 0
     zones = None
     if around_bubbles:
+        seen = {}
+
         def zones(imgs):
-            return bubbles.zones(imgs, (lambda: _check(job)) if job else None)
+            seen.update(pages=imgs, finds=[])  # (the pages at one width, as the pieces are cut)
+            return bubbles.zones(imgs, (lambda: _check(job)) if job else None, seen["finds"])
     for g in range(0, len(pages), STRIP_GROUP):
         if job:
             _check(job)
@@ -424,6 +438,8 @@ def _strip_pieces(p, pages, job=None, report=None, with_groups=False, middle_cut
             for page_offset, crop, gi, a, b in pieces:
                 out.append({"page": g + page_offset, "crop": crop, "group": gbase + gi,
                             "y0": round(offset + a * scale), "y1": round(offset + b * scale)})
+                if zones:
+                    out[-1]["look"] = _look(seen["pages"], seen["finds"], a, b)
             for gi, a, b, shape in found_groups:
                 groups.append({"group": gbase + gi, "y0": round(offset + a * scale),
                                "y1": round(offset + b * scale), "shape": shape})
@@ -432,6 +448,61 @@ def _strip_pieces(p, pages, job=None, report=None, with_groups=False, middle_cut
         if report:
             report(min(len(pages), g + STRIP_GROUP))
     return (out, groups) if with_groups else out
+
+
+def _look(pages, finds, a, b) -> dict:
+    """grouping.measure of rows a to b of these pages, all of one width, stacked."""
+    rows, top = [], 0
+    for im in pages:
+        rows.append(im[max(0, a - top):max(0, b - top)])
+        top += im.shape[0]
+    return grouping.measure(np.vstack(rows), [(x0, y0 - a, x1, y1 - a, kind) for x0, y0, x1, y1, kind in finds
+                                              if y0 < b and y1 > a])
+
+
+def _group_scenes(job, p, chapters) -> int:
+    """Make scenes (grouping.py) in webtoon chapters detected before detection did, as long as nothing is written
+    for them yet. Pieces left out by hand stay left out. Returns how many chapters were grouped."""
+    if not p["settings"].get("group_scenes", True) or not bubbles.installed():
+        return 0
+    n = 0
+    for chapter in chapters:
+        pieces = [x for x in p["panels"] if x["chapter"] == chapter["id"]]
+        if (chapter.get("grouped") or not chapter.get("cut_around_bubbles") or not pieces
+                or any((x.get("narration") or "").strip() or x.get("audio") or x.get("y1") is None for x in pieces)):
+            continue
+        job["message"] = f"Putting each conversation in one scene: {chapter['name']}"
+        pages = [x for x in p["pages"] if x["chapter"] == chapter["id"]]
+        width, looks, offset = pages[0]["w"], {}, 0.0
+        for g in range(0, len(pages), STRIP_GROUP):
+            chunk = pages[g:g + STRIP_GROUP]
+            imgs = [im for im in (panels.imread(store.page_path(p, x)) for x in chunk) if im is not None]
+            end = offset + sum(x["h"] * width / x["w"] for x in chunk)
+            if len(imgs) == len(chunk):
+                W = imgs[0].shape[1]
+                imgs = [im if im.shape[1] == W else cv2.resize(im, (W, int(im.shape[0] * W / im.shape[1]))) for im in imgs]
+                finds, scale = [], width / W
+                bubbles.zones(imgs, lambda: _check(job), finds)
+                for x in pieces:
+                    if offset <= (x["y0"] + x["y1"]) / 2 < end:
+                        looks[x["id"]] = _look(imgs, finds, max(0, round((x["y0"] - offset) / scale)),
+                                               round((x["y1"] - offset) / scale))
+            offset = end
+        if len(looks) < len(pieces):  # a page that can't be read: left as it was detected
+            continue
+        grouping.group(pieces, [looks[x["id"]] for x in pieces], width, not _scrolls(p["settings"], pages))
+        made = {x["id"]: (x["joined"], x["enabled"]) for x in pieces}
+
+        def apply(proj, cid=chapter["id"], made=made):
+            now = [x for x in proj["panels"] if x["chapter"] == cid]
+            if {x["id"] for x in now} != set(made):  # changed meanwhile
+                return
+            for x in now:
+                x["joined"], x["enabled"] = made[x["id"]][0], x.get("enabled", True) and made[x["id"]][1]
+            next(c for c in proj["chapters"] if c["id"] == cid)["grouped"] = True
+        store.update(p["id"], apply)
+        n += 1
+    return n
 
 
 def recover_strip_positions(p, chapter) -> bool:
@@ -864,6 +935,9 @@ def _scene_text(group, beside=None) -> str:
 
 
 def run_script(job):
+    if not job["only"]:
+        p = store.load(job["project"])
+        _group_scenes(job, p, _chapters(job, p))
     _credits_hold(job)
     p = store.load(job["project"])
     _Ahead.begin(job, p)  # (Make the recap: chapters voiced and rendered as the online writer finishes them)
@@ -1195,6 +1269,7 @@ def _api_chapter(job, p, chapter, groups, write, label, narrate, budget=claude.P
             guesses = magi.describe(x.get("speakers"))  # Magi's, when it has run on this chapter
             pieces.append({"id": x["id"], "img": img, "text": x.get("text", ""), "speakers": guesses,
                            "beside": beside.get(x["id"], []),
+                           "starts": x is g[0] if chapter.get("grouped") else None,
                            "translated": bool(x.get("bubbles")),
                            "tokens": claude.piece_tokens(img, "".join([x.get("text", ""), guesses, *beside.get(x["id"], [])])),
                            "images": claude.piece_images(img)})
@@ -2010,7 +2085,6 @@ def _scene_item(p, d, g) -> dict | None:
         "effect": _panel_effect(p["settings"], used),
         "audio": d / "audio" / holder["audio"] if holder.get("audio") else None,
         "narration": holder.get("narration", ""),
-        "recorded": holder.get("audio_source") == "recording",  # your voice: the voice filter passes over it
         **({"covers": [cover.boxes(x) for x in used]} if p["settings"].get("youtube_safe") else {}),
     }
 
@@ -2096,7 +2170,6 @@ def _strip_scenes(d, pieces) -> list[dict]:
             out.append({"y0": min(x["y0"] for x in run), "y1": max(x["y1"] for x in run),
                         "enabled": on,
                         "audio": d / "audio" / holder["audio"] if take and holder.get("audio") else None,
-                        "recorded": take and holder.get("audio_source") == "recording",
                         "narration": holder.get("narration", "") if take else ""})
     return out
 
@@ -2179,9 +2252,10 @@ def _video_parts(p, plan, chapters, seconds) -> list:
     return [(name(k, g), g) for k, g in enumerate(groups, 1)]
 
 
-def _video_plan(job, p, d, chapters, doing):
+def _video_plan(job, p, d, chapters, doing, prune=True):
     """What each chapter's video shows (see video_items): ([{"id", "name", "items", "weight"}],
-    names of chapters meant to scroll that are shown as scenes)."""
+    names of chapters meant to scroll that are shown as scenes). prune: drop the made pictures no chapter shows
+    any more (not when p's look isn't the project's own: the Shorts')."""
     if p["settings"].get("youtube_safe") and cover.installed():  # pieces the box finder hasn't looked at yet
         if _find_boxes(job, p, chapters, doing=f"{doing}: finding what to cover")[0]:
             p["panels"] = store.load(p["id"])["panels"]
@@ -2206,22 +2280,21 @@ def _video_plan(job, p, d, chapters, doing):
                 intro["narration"] = chapter.get("intro_text") or chapter["name"]
             items = [intro] + items
         if items:
-            voicefilter.apply(items, p["settings"], d)  # the voice filter's copies, recordings passed over
             plan.append({"id": chapter["id"], "name": chapter["name"], "items": items,
                          "weight": max(1.0, estimates.video_seconds(p, {chapter["id"]}))})
     if not plan:
         raise RuntimeError("No panels to render. Import pages and detect panels first.")
-    if p["settings"].get("remove_text") and len(chapters) == len(p["chapters"]):
+    if p["settings"].get("remove_text") and prune and len(chapters) == len(p["chapters"]):
         textless.prune(d, [it for ch in plan for it in ch["items"]])  # copies of pictures no longer used
-    if typesets(p["settings"]) and len(chapters) == len(p["chapters"]):
+    if typesets(p["settings"]) and prune and len(chapters) == len(p["chapters"]):
         typeset.prune(d, [it for ch in plan for it in ch["items"]])
-    if p["settings"].get("youtube_safe") and len(chapters) == len(p["chapters"]):
+    if p["settings"].get("youtube_safe") and prune and len(chapters) == len(p["chapters"]):
         cover.prune(d, [it for ch in plan for it in ch["items"]])
-    if trim.wanted(p["settings"]) and len(chapters) == len(p["chapters"]):
+    if trim.wanted(p["settings"]) and prune and len(chapters) == len(p["chapters"]):
         trim.prune(d, [it for ch in plan for it in ch["items"]])
-    if outpaint.needed(p["settings"]) and len(chapters) == len(p["chapters"]):
+    if outpaint.needed(p["settings"]) and prune and len(chapters) == len(p["chapters"]):
         outpaint.prune(d, [it for ch in plan for it in ch["items"]])
-    if tall.wanted(p["settings"]) and len(chapters) == len(p["chapters"]):
+    if tall.wanted(p["settings"]) and prune and len(chapters) == len(p["chapters"]):
         tall.prune(d, [it for ch in plan for it in ch["items"]])
     return plan, not_scrolling
 
@@ -2391,32 +2464,47 @@ def run_video(job):
         sound = "with voice" if prev_audio else "silent"
         job["note"] = f"Test render saved as {outs[0]['video'].name} ({about}, {sound})"
         return
-    shorts = []
-    if s.get("shorts"):  # the finished video cut into Shorts (video.make_shorts)
-        for k, o in enumerate(outs):
-            def cut(f, k=k):
-                job["progress"] = (k + f) / len(outs)
-                job["message"] = f"Cutting the video into Shorts: {int(job['progress'] * 100)}%"
-            cut(0.0)
-            shorts += video.make_shorts(o, s, cut, lambda: job["cancel"])
-
     def apply(proj):
         proj["output"] = {
             "video": f"output/{outs[0]['video'].name}", "srt": f"output/{outs[0]['srt'].name}", "time": time.time(),
             "parts": [{"video": f"output/{o['video'].name}", "srt": f"output/{o['srt'].name}",
                        "chapters": f"output/{o['chapters'].name}", "seconds": round(o["seconds"], 1),
-                       "first": o["first"], "last": o["last"]} for o in outs],
-            "shorts": [f"output/shorts/{x.name}" for x in shorts]}
+                       "first": o["first"], "last": o["last"]} for o in outs]}
     store.update(pid, apply)
+    shorts = []
+    if s.get("shorts"):  # (the video is saved by now: stopping here, or a problem, doesn't lose it)
+        started, held = time.time(), job.get("paused_for", 0.0)
+        try:
+            shorts = _make_shorts(job, store.load(pid), d)
+        except InterruptedError:
+            raise
+        except (OSError, RuntimeError) as e:
+            _add_note(job, f"The Shorts couldn't be made: {e}")
+        # (left out of the video's drawing speed, as the joining is)
+        job["join_time"] += time.time() - started - (job.get("paused_for", 0.0) - held)
     plugins.emit("video_rendered", project=store.load(pid), parts=[o["video"] for o in outs], shorts=shorts)
     notes = []
+    names = dict(zip((c["id"] for c in p["chapters"]), chapterfiles.folder_names([c["name"] for c in p["chapters"]])))
+
+    def sorting(k, n, name):
+        job["progress"] = k / n
+        job["message"] = f"Saving each chapter's folder: {name} ({k + 1}/{n})"
+        _check(job)
+    try:  # (the video is saved by now: a full disk here doesn't lose it)
+        chapterfiles.save(plan, [names[ch["id"]] for ch in plan], result["pieces"], d / "output" / "chapters", bed,
+                          [str(tracks), s.get("music_volume", 0.25)] if tracks else None, sorting, lambda: job["cancel"])
+        notes.append("Each chapter's files are in the output folder's chapters folder")
+    except InterruptedError:
+        raise
+    except (OSError, RuntimeError) as e:
+        notes.append(f"The chapters' own folders couldn't all be saved: {e}")
     if result["reused"]:
         notes.append(f"Reused {result['reused']} chapter{'s' if result['reused'] != 1 else ''} already rendered, "
                      f"made {result['made']}")
     if len(outs) > 1:
         notes.append(f"Saved as {len(outs)} parts")
     if shorts:
-        notes.append(f"Cut into {len(shorts)} Shorts of up to {int(s['shorts'])} seconds (the output folder's shorts folder)")
+        notes.append(f"Cut into {len(shorts)} Shorts of up to {int(s['shorts'])} seconds (the output folder's shorts folder), all in portrait")
     if captions.style_of(s):
         notes.append("With captions")
     if tracks:
@@ -2849,7 +2937,6 @@ def run_trailer(job):
         job["message"] = f"Rendering the trailer: {what} ({done}/{total})"
         _check(job)
     items = _prepared(p, d, items, prepare, used)
-    voicefilter.apply(items, s, d)  # the trailer's voice is generated: the filter takes it too
     plan = [{"id": "trailer", "name": "Trailer", "items": items, "weight": 60.0}]
 
     def prog(f):
@@ -2870,69 +2957,58 @@ def run_trailer(job):
     job["note"] = f"Trailer saved as {out['video'].name} — it's at Publish → Series trailer"
 
 
-def run_reels(job):
-    """The Reels tab: the finished video's best moments are picked (reels.py), or the ones named in the options'
-    reels are made: drawn upright from their own scenes, with their voice, and a beat under it."""
+def _make_shorts(job, p, d) -> list[Path]:
+    """The finished video's parts as Shorts, always in portrait: a landscape project's chapters are drawn again
+    upright first (kept in render/shorts, so only changed ones are drawn the next time), then cut. Returns them,
+    and saves them on the project."""
+    s = p["settings"]
+    parts = [x for x in (p.get("output") or {}).get("parts") or [] if (d / x["video"]).is_file()]
+    if not parts:
+        raise RuntimeError("Make the video first: the Shorts are cut from its chapters.")
+    upright = {**p, "settings": {**s, "orientation": "portrait", "shorts": int(s.get("shorts") or 0) or 60}}
+    look = upright["settings"]
+    names = [c["name"] for c in p["chapters"]]
+    tracks = music.tracks(p) if s.get("background_music") else []
+    bed = (lambda seconds: (music.playlist(p, seconds, d / "render" / "music"), float(s.get("music_volume", 0.25)))
+           ) if tracks else None
+    already = s.get("orientation") == "portrait"  # (then the video's own chapters are the ones to cut)
+    work = d / "render" if already else d / "render" / "shorts"
+    made = []
+    for k, part in enumerate(parts):
+        def tell(what, f, k=k):
+            job["progress"] = (k + f) / len(parts)
+            job["message"] = f"Making the Shorts: {what}{f', part {k + 1} of {len(parts)}' if len(parts) > 1 else ''}"
+
+        tell("getting the pictures ready", 0.0)
+        if part["first"] not in names or part["last"] not in names:
+            raise RuntimeError("The video's chapters have changed since it was made: make the video again first.")
+        chapters = p["chapters"][names.index(part["first"]):names.index(part["last"]) + 1]
+        plan, _ = _video_plan(job, upright, d, chapters, "Making the Shorts", prune=False)
+        stem = Path(part["video"]).stem
+        result = video.render_chapters(plan, lambda seconds: [("whole", list(range(len(plan))))], work / "whole", work, look,
+                                       lambda f: tell(f"drawing in portrait, {int(f * 100)}%", 0.8 * f),
+                                       lambda: job["cancel"], between=lambda: _check(job), music=bed,
+                                       fresh=job["mode"] == "redo" and not already)
+        whole = result["parts"][0]
+        try:
+            made += video.make_shorts(whole, look, lambda f: tell(f"cutting, {int(f * 100)}%", 0.8 + 0.2 * f),
+                                      lambda: job["cancel"], stem, d / "output" / "shorts")
+        finally:
+            for x in ("video", "srt", "wav", "chapters"):
+                whole[x].unlink(missing_ok=True)
+
+    def keep(proj):
+        proj["output"].update(shorts=[f"output/shorts/{x.name}" for x in made], shorts_portrait=True,
+                              shorts_time=time.time())
+    store.update(p["id"], keep)
+    return made
+
+
+def run_shorts(job):
+    """The Shorts tab's Make the Shorts: the finished video's Shorts, without making the video again."""
     pid = job["project"]
-    p = store.load(pid)
-    d = store.project_dir(pid)
-    chosen = (job.get("options") or {}).get("reels")
-    if chosen is None:
-        by = reels.label(p["settings"])
-
-        def say(text):
-            job["message"] = f"Finding the best moments with {by}: {text}"
-            _check(job)
-        say("reading the script")
-        found = reels.find(p, say, lambda: job["cancel"])
-
-        def keep(q):
-            rec = q.setdefault("reels", {})
-            made = [m for m in rec.get("moments") or [] if m.get("video")]  # the ones made already stay listed
-            rec.update(moments=made + found, by=by, created=time.time())
-        store.update(pid, keep)
-        job["note"] = f"{len(found)} moments found: pick the ones to make in the Reels tab"
-        return
-    todo = [m for m in (p.get("reels") or {}).get("moments") or [] if m["id"] in chosen]
-    if not todo:
-        raise RuntimeError("Those moments aren't there any more: find the best moments again.")
-    s = {**p["settings"], "orientation": "portrait", "shorts": 0}
-    upright = {**p, "settings": s}
-    groups = {g[0]["id"]: g for g in scenes.all_groups(p["panels"])}
-    track = reels.track(p)
-    bed = (lambda seconds: (music.playlist({**p, "music": [track]}, seconds, d / "render" / "reels" / "music"),
-                            float(s.get("reels_volume", 0.35)))) if track else None
-    for k, m in enumerate(todo):
-        def tell(what, k=k, m=m):
-            job["message"] = f"Making reel {k + 1} of {len(todo)} ({m['name']}): {what}"
-            _check(job)
-        gs = [groups[i] for i in m["scenes"] if i in groups]
-        items = [x for x in (_scene_item(upright, d, g) for g in gs) if x and x["audio"] and x["audio"].is_file()]
-        if not items:
-            raise RuntimeError(f"“{m['title']}” has no voiced scenes any more: find the best moments again.")
-        items = _prepared(upright, d, items, lambda what, done, total: tell(f"{what} ({done}/{total})"),
-                          [x for g in gs for x in g])
-        voicefilter.apply(items, s, d)
-
-        def prog(f, k=k):
-            job["progress"] = (k + f) / len(todo)
-            tell(f"{int(f * 100)}%")
-        result = video.render_chapters([{"id": m["id"], "name": m["name"], "items": items, "weight": m["seconds"]}],
-                                       lambda seconds, m=m: [(reels.stem(m), [0])], d / "output" / "reels",
-                                       d / "render" / "reels", s, prog, cancelled=lambda: job["cancel"],
-                                       between=lambda: _check(job), music=bed, fresh=job["mode"] == "redo")
-        out = result["parts"][0]
-        for extra in (out["wav"], out["chapters"]):  # (the narration alone and the chapter list: no use for a reel)
-            extra.unlink(missing_ok=True)
-        reels.louden(out["video"], lambda: job["cancel"])
-
-        def keep(q, m=m, out=out):
-            for x in (q.get("reels") or {}).get("moments") or []:
-                if x["id"] == m["id"]:
-                    x["video"] = {"video": f"output/reels/{out['video'].name}", "seconds": round(out["seconds"], 1),
-                                  "time": time.time()}
-        store.update(pid, keep)
-    job["note"] = f"Made {len(todo)} reel{'s' if len(todo) != 1 else ''}: they're in the output folder's reels folder"
+    made = _make_shorts(job, store.load(pid), store.project_dir(pid))
+    job["note"] = f"Made {len(made)} Short{'s' if len(made) != 1 else ''} in portrait: they're in the output folder's shorts folder"
 
 
 def run_seo(job):
@@ -2948,4 +3024,4 @@ RUNNERS = {"panels": run_panels, "ocr": run_ocr, "translate": run_translate, "ch
            "title": run_title, "audio": run_audio, "voicecheck": run_voicecheck, "enhance": run_enhance, "video": run_video,
            "scan": run_scan, "editors": run_editors, "voiceover": run_voiceover, "package": run_package,
            "credits": run_credits, "names": run_names, "boxes": run_boxes, "download": run_download,
-           "trailer": run_trailer, "seo": run_seo, "reels": run_reels}
+           "trailer": run_trailer, "seo": run_seo, "shorts": run_shorts}

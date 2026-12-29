@@ -22,18 +22,6 @@ The Publish stage opens with **Where it goes**: the buttons of the posting plugi
 
 **Redraw with AI** has an image model repaint the thumbnail as one glossy illustration with the same characters, labels and words, like the big recap channels' thumbnails, saved beside it as `output\thumbnail_ai.jpg`. Set it up in **Settings → Thumbnail redraw**: Google Gemini (its Nano Banana image models) or OpenRouter (many image models on one key), and that service's key, the same one its script writer uses; or **Antigravity**, which needs no key: Google's agy command line, signed in as for the [Antigravity script writer](script-writers.md#who-writes-the-script), draws it with its image tool (Nano Banana) on your Google AI plan. Its agent may only open the thumbnail and its pictures and use that tool, and the picture is taken only from agy's own folder for that run. **Grok** needs no key either: xAI's grok command line, signed in as for the [Grok script writer](script-writers.md#who-writes-the-script), draws it with Grok Imagine (its image_edit tool) on your Grok plan. Its agent has only that tool and the file reader, with commands, the web and other tools denied, and the picture is taken only from grok's own folder for that run. Then press **Redraw with AI** on the Publish stage, or tick **Then redraw it with AI** (the Publish stage's panel → **Title and thumbnail**; in New project, **Then redraw the thumbnail with AI**) to have it done after every suggestion. It costs a few cents a picture, billed by the service (with Antigravity or Grok, it comes out of your plan's limits; each takes a couple of minutes); image models may decline racier scenes, and the drawn thumbnail always stays.
 
-## Reels
-
-The **Reels** tab, beside Video, makes upright Shorts, Reels and TikToks of the finished video's best moments. It is
-not a step of Make the recap: it runs only when you ask. **Find the best moments** asks a writer for moments in each
-chapter. Gemini (the Helium model) watches a small copy of the video, sent to Google and deleted there afterwards;
-Claude, OpenRouter, Mistral, Groq and DeepSeek get the narration and the scenes' pictures instead. Tick the ones you
-want and click **Make**: each is drawn again upright from its own scenes, with their voice and a beat under it, into
-the output folder's `reels` folder.
-
-The beats are made by the app (phonk), so they are nobody's recording; you can use a track of your own, or none. For
-a song that is trending now, choose none and add the song in the Shorts, Instagram or TikTok app.
-
 ## YouTube-safe (age-restricted videos)
 
 **YouTube-safe** (New project → The video, or the Script and voice stage's panel) is set per project, for a recap that goes on YouTube as an age-restricted video: as far as such a video can go, and no further.

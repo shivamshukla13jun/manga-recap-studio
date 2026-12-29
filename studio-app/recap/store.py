@@ -27,6 +27,7 @@ DEFAULT_SETTINGS = {
     "language": "en",
     "min_panel_frac": 0.08,          # smallest panel side, as a fraction of page width
     "webtoon_video": "scroll",       # webtoon chapters: "scroll" the whole strip, or show "scenes" one by one
+    "group_scenes": True,            # webtoons: a conversation in one scene, bare speech bubbles left out (grouping.py)
     "leave_out_credits": True,       # leave out the scan group's credits, notices and ads at chapters' ends (credits.py)
     # and before the script, "review" the kinds found (it waits: pipeline._credits_hold) or "trust" them
     "credits_review": "review",
@@ -177,20 +178,12 @@ DEFAULT_SETTINGS = {
     "captions": "off",
     "captions_color": "yellow",
     "captions_font": "Arial Black",
-    # the finished video also cut into Shorts of at most this many seconds (0: none), at pauses between lines,
-    # each with "Part N" at the top when shorts_label (video.make_shorts)
+    # Shorts of at most this many seconds made with the video (0: only when asked for, in the Shorts tab), always in
+    # portrait whatever the video is (pipeline._make_shorts), cut at pauses between lines, each with "Part N" at the
+    # top when shorts_label. shorts_sound: "full", or "silent" to post them with a song added in the Shorts app
     "shorts": 0,
     "shorts_label": True,
-    # a sound on the generated voice (voicefilter.py presets): played on the Script page and put in the
-    # video; lines from your own recording keep the recording as it is
-    "voice_filter": "off",
-    # the Reels tab (reels.py): who picks the moments ("": the script writer, or Gemini when it can't be asked), how
-    # many for each chapter and how long at most, the beat under them (reels.BEATS, "own" or "off") and its volume
-    "reels_provider": "",
-    "reels_count": 2,
-    "reels_seconds": 60,
-    "reels_music": "drift",
-    "reels_volume": 0.35,
+    "shorts_sound": "full",
     # run text reading on the NVIDIA GPU when available (falls back to the CPU)
     "use_gpu": True,
     "parallel_workers": 0,           # panels / lines worked on at once; 0 = automatic
@@ -239,7 +232,7 @@ VIDEO_KEYS = (
     "pad_seconds", "transition_seconds", "video_split", "video_split_chapters", "video_split_hours", "editor_export",
     "editor_transition", "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font",
     "anime_style",
-    "shorts", "shorts_label",
+    "shorts", "shorts_label", "shorts_sound",
 )
 # what the New project dialog sets, besides those
 NEW_PROJECT_KEYS = set(VIDEO_KEYS) | {"layout", "reading_direction", "language", "webtoon_video", "youtube_safe", "find_characters",

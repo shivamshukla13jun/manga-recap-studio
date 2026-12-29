@@ -135,3 +135,9 @@ Why not a trained panel cutter, as some apps advertise? None exists for webtoon 
 - Text is read in English, and in Korean, Chinese and Japanese with an optional add-on (see [Korean, Chinese and Japanese comics](translation.md)). Comics in other languages aren't read yet.
 - Without an NVIDIA GPU, text reading runs on the CPU: expect a couple of seconds per panel; the voice runs on the CPU too (a line takes seconds). Without any GPU encoder (NVIDIA, AMD or Intel), video export runs at roughly half speed.
 - Not tried for real: AMD's and Intel's video encoders (no such card here), Resolve's own transitions in Resolve itself, and Groq, Mistral and ElevenLabs with real keys (stand-in servers only).
+
+## Scenes made by Detect panels
+
+In a webtoon chapter, **Detect panels** also puts each conversation (or one moment) in one scene, and leaves out the pieces that are only speech bubbles, a sound effect or nothing. It's done on this computer, with the bubble finder. The pictures left out aren't sent to the script writer; what they say still is, as text. System windows (quests, stats) stay. The script writer sees the pictures and may correct a scene that cuts a conversation. Chapters detected before get it when their script is written, or with Detect panels, as long as nothing is written for them. To turn it off: the Chapters stage's panel, **Webtoons: keep each conversation in one scene and leave out bare speech bubbles**.
+
+On 11 chapters sorted by hand it left out what the hand did on 93 to 98 pieces in 100, and the pictures sent came to 14% fewer tokens.

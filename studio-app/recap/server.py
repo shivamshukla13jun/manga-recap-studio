@@ -32,8 +32,8 @@ import requests
 from . import (activity, anime, auth, bubbles, captions, charscan, claude, claude_code, cloud, cover, credits, editors,
                estimates, focus, outpaint,
                fonts, tall,
-               gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, reels, scenes,
-               script, sources, store, system, translate, tts, updates, video, voicefilter, voiceover, youtube)
+               gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, scenes,
+               script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
 from . import chatterbox
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -1066,44 +1066,6 @@ def reorder_music(pid: str, files: list[str] = Body(..., embed=True)):
         p["music"] = [have[f] for f in files if f in have] + [t for f, t in have.items() if f not in files]
     return store.update(pid, apply)
 
-
-# ---- the reels' own music and beats (see reels.py) ----
-
-@app.post("/api/projects/{pid}/reels/music")
-async def set_reels_music(pid: str, file: UploadFile):
-    """The track of yours that plays under the reels, in place of the one before."""
-    _project(pid)
-    suffix = Path(file.filename or "").suffix.lower()
-    if suffix not in music.FORMATS:
-        raise HTTPException(400, f"Not an audio file this can play ({', '.join(music.FORMATS)})")
-    folder = store.project_dir(pid) / "reels"
-    folder.mkdir(exist_ok=True)
-    dest = folder / f"own-{uuid.uuid4().hex[:8]}{suffix}"
-    with open(dest, "wb") as out:
-        while chunk := await file.read(1 << 20):
-            out.write(chunk)
-    seconds = music.duration(dest)
-    if seconds <= 4 * music.FADE:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(400, f"That track can't be read, or is under {4 * music.FADE:g} seconds long")
-
-    def apply(p):
-        rec = p.setdefault("reels", {})
-        old = (rec.get("music") or {}).get("file")
-        if old:
-            (store.project_dir(pid) / old).unlink(missing_ok=True)
-        rec["music"] = {"file": f"reels/{dest.name}", "name": os.path.basename(file.filename), "seconds": round(seconds, 2)}
-        p["settings"]["reels_music"] = "own"
-    return store.update(pid, apply)
-
-
-@app.get("/api/projects/{pid}/reels/beat/{name}")
-def hear_beat(pid: str, name: str):
-    """One of the made beats, to listen to before choosing it."""
-    _project(pid)
-    if name not in reels.BEATS:
-        raise HTTPException(404)
-    return FileResponse(reels.beat(name, store.project_dir(pid) / "reels"))
 
 
 # ---- backdrop video: a file looped behind the panels instead of the blurred sides (video.VideoBg) ----
@@ -3170,29 +3132,6 @@ def redraw_models(provider: str):
         return {"models": youtube.image_models(provider)}
     except cloud.Problem as e:
         raise HTTPException(502, f"Couldn't get the list of models: {e}")
-
-
-@app.get("/api/voice-filters")
-def voice_filters():
-    """The voice filter's presets (voicefilter.PRESETS): the Script page's filter picker's choices."""
-    return {"filters": [{"name": n, "label": label} for n, (label, _) in voicefilter.PRESETS.items()]}
-
-
-@app.get("/api/projects/{pid}/voice-preview/{name}/{file}")
-def voice_preview(pid: str, name: str, file: str):
-    """A line's audio through a voice filter, for listening on the Script page: the filtered copy is
-    the same one the video uses (audio/filtered/), the line's own file is never touched."""
-    _project(pid)
-    if name not in voicefilter.PRESETS or name == "off":
-        raise HTTPException(404, "No such voice filter")
-    src = store.project_dir(pid) / "audio" / file
-    if not src.is_file():
-        raise HTTPException(404)
-    try:
-        out = voicefilter.filtered(src, name, store.project_dir(pid))
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
-    return FileResponse(out, headers={"Cache-Control": "no-cache"})
 
 
 # ---- files -----------------------------------------------------------------

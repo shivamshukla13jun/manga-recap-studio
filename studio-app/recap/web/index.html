@@ -106,7 +106,7 @@
         <button type="button" role="tab" data-tab="characters"><span class="stage-mark" aria-hidden="true"></span><b>Characters</b><span class="stage-state" id="tile-characters"></span></button>
         <button type="button" role="tab" data-tab="script"><span class="stage-mark" aria-hidden="true"></span><b>Script and voice</b><span class="stage-state" id="tile-script"></span></button>
         <button type="button" role="tab" data-tab="video"><span class="stage-mark" aria-hidden="true"></span><b>Video</b><span class="stage-state" id="tile-video"></span></button>
-        <button type="button" role="tab" data-tab="reels" title="Upright Shorts and Reels of the video's best moments. Not part of Make the recap: it runs only when you ask"><span class="stage-mark" aria-hidden="true"></span><b>Reels</b><span class="stage-state" id="tile-reels"></span></button>
+        <button type="button" role="tab" data-tab="shorts" title="The video as Shorts, always in portrait"><span class="stage-mark" aria-hidden="true"></span><b>Shorts</b><span class="stage-state" id="tile-shorts"></span></button>
         <button type="button" role="tab" data-tab="youtube"><span class="stage-mark" aria-hidden="true"></span><b>Publish</b><span class="stage-state" id="tile-publish"></span></button>
       </nav>
 
@@ -176,7 +176,6 @@
         <section id="output" class="output" hidden>
           <video id="player" controls preload="metadata"></video>
           <div id="output-parts" class="output-parts"></div>
-          <div id="output-shorts" class="output-parts" hidden></div>
           <!-- the app's own buttons, then the plugins' (RecapStudio.addButton("video")) after a divider; the files below -->
           <div class="output-actions">
             <button id="open-folder">Open the output folder</button>
@@ -203,18 +202,21 @@
         </div>
       </section>
 
-      <!-- the best moments as upright reels (reels.py) -->
-      <section class="tab-page" data-page="reels">
-        <p class="hint">The best moments of the finished video, chapter by chapter, as upright Shorts, Reels and TikToks.
-          The AI watches the video and picks scenes; each reel is then drawn again upright from those scenes'
-          own pictures and voice, with a beat under it. It runs only when you ask, never in Make the recap.</p>
+      <!-- the video as Shorts, always in portrait (pipeline.run_shorts) -->
+      <section class="tab-page" data-page="shorts">
+        <p class="hint">The whole recap in portrait (9:16), cut into Shorts that end in a pause between two lines. The video itself keeps its own format.</p>
         <div class="yt-row">
-          <button type="button" id="reels-find" class="primary">Find the best moments</button>
-          <button type="button" id="reels-make" hidden></button>
-          <button type="button" id="reels-folder" class="ghost small" hidden>Open the output folder</button>
-          <span id="reels-note" class="hint"></span>
+          <button type="button" id="shorts-make" class="primary">Make the Shorts</button>
+          <button type="button" id="shorts-folder" class="ghost small" hidden>Open the output folder</button>
+          <span id="shorts-note" class="hint"></span>
         </div>
-        <div id="reels-list" class="reels-list"></div>
+        <div id="shorts-out" class="shorts-out" hidden>
+          <video id="shorts-player" controls preload="metadata"></video>
+          <div class="shorts-side">
+            <div id="shorts-list" class="output-parts"></div>
+            <a id="shorts-download" class="link" download>Download</a>
+          </div>
+        </div>
       </section>
 
       <!-- the YouTube title and thumbnail (youtube.py) -->
@@ -340,6 +342,8 @@
           <label>A webtoon's video
             <select data-key="webtoon_video"><option value="scroll">Scrolls down the chapter</option><option value="scenes">Scene by scene</option></select></label>
           <span class="hint">When the video's style is Automatic. Scrolling, the narration follows the strip down.</span>
+          <label class="check"><input data-key="group_scenes" type="checkbox"> Webtoons: keep each conversation in one scene and leave out bare speech bubbles</label>
+          <span class="hint">Done by Detect panels on this computer, with the bubble finder. Pieces with only bubbles, sound effects or nothing in them aren't in the video and their pictures aren't sent to the script writer; what they say still is, as text. System windows (quests, stats) stay. Chapters detected before get it when their script is written, if nothing is written for them yet.</span>
         </fieldset>
         <fieldset data-stage="chapters">
           <legend>The scan group's pages</legend>
@@ -455,7 +459,7 @@
         <fieldset data-stage="video" id="video-settings">
           <legend>Video settings</legend>
           <span class="hint">For this project. They apply the next time the video is made.</span>
-          <label>Format <select data-key="orientation"><option value="landscape">Landscape (YouTube)</option><option value="portrait">Portrait (Shorts, TikTok, Reels)</option></select></label>
+          <label>Format <select data-key="orientation"><option value="landscape">Landscape (YouTube)</option><option value="portrait">Portrait (TikTok, phones)</option></select></label>
           <label>Resolution
             <select data-key="resolution" data-type="number"><option value="1080">1080p (1920×1080)</option><option value="720">720p (1280×720)</option><option value="480">480p (854×480)</option><option value="360">360p (640×360)</option></select></label>
           <label>Style
@@ -522,7 +526,7 @@
           <span class="hint">Your own tracks play in this order, then again from the first until the video ends, each evened out in loudness and fading into the next. Use music you're allowed to put on YouTube, such as tracks from the YouTube Audio Library, or the video may be claimed. It's added when the chapters are joined, so changing it only joins the video again, without drawing anything. The narration file (.wav) and Export for editors leave it out.</span>
         </fieldset>
         <fieldset data-stage="video" id="captions-box">
-          <legend>Captions and Shorts</legend>
+          <legend>Captions</legend>
           <label>Captions in the video
             <select data-key="captions"><option value="off">None</option><option value="classic">CapCut classic</option><option value="box">Highlight box</option><option value="minimal">Minimal</option></select></label>
           <span class="hint">None: just the subtitles file. CapCut classic: bold capitals, the word being said in colour. Highlight box: a box in colour behind the word being said. Minimal: whole phrases on a dark band.</span>
@@ -533,30 +537,17 @@
           <span id="captions-font-hint" class="hint" hidden></span>
           <img id="captions-preview" class="caption-preview" alt="How the captions look" hidden>
           <span class="hint">The narration is drawn into the picture a few words at a time, the way CapCut's captions look, with the word being said picked out. Its timing comes from each line's sound, or from the speech recognizer when it's installed (it comes with your own voice-over: a chapter's 🎙), which is exact. The whole video is drawn again the next time it's made.</span>
-          <label>Cut into Shorts
-            <select data-key="shorts" data-type="number"><option value="0">No</option><option value="60">Up to 1 minute each</option><option value="90">Up to 90 seconds each</option><option value="180">Up to 3 minutes each</option></select></label>
-          <label id="shorts-label-row" class="check"><input data-key="shorts_label" type="checkbox"> "Part 1", "Part 2"… at the top of each</label>
-          <span class="hint">Once the video is made, it's cut into parts that end in a pause between two lines, in the output folder's shorts folder: an 11-minute recap makes 13 one-minute Shorts. Portrait suits Shorts, TikTok and Reels best. YouTube takes Shorts of up to 3 minutes; TikTok and Reels longer.</span>
         </fieldset>
 
-        <fieldset data-stage="reels" id="reels-box">
-          <legend>Reels</legend>
-          <label>Who picks the moments
-            <select data-key="reels_provider"><option value="">The script writer</option><option value="gemini">Google Gemini (Helium)</option><option value="claude">Claude (Sonnet 5.5)</option><option value="openrouter">OpenRouter (Gemini Helium)</option><option value="mistral">Mistral (Medium)</option><option value="groq">Groq</option><option value="deepseek">DeepSeek</option></select></label>
-          <span class="hint">Gemini watches the whole video: a small copy is sent to Google, and deleted there after. The others get the narration and the scenes' pictures. It uses the key saved in Settings → Script writer.</span>
-          <label>Moments for each chapter
-            <select data-key="reels_count" data-type="number"><option value="1">1</option><option value="2">Up to 2</option><option value="3">Up to 3</option><option value="5">Up to 5</option></select></label>
-          <label>Length
-            <select data-key="reels_seconds" data-type="number"><option value="30">Up to 30 seconds</option><option value="45">Up to 45 seconds</option><option value="60">Up to 1 minute</option><option value="90">Up to 90 seconds</option></select></label>
-          <span class="hint">These two count the next time you find moments.</span>
-          <label>Music under the voice
-            <select data-key="reels_music"><option value="drift">Drift phonk</option><option value="night">Night phonk (slower, darker)</option><option value="rage">Rage phonk (fast)</option><option value="own">My own track</option><option value="off">None</option></select></label>
-          <audio id="reels-hear" controls preload="none"></audio>
-          <label>Volume <span class="music-volume"><input data-key="reels_volume" data-type="number" type="range" min="0.05" max="1" step="0.05"></span></label>
-          <div><button type="button" id="reels-music-add" class="ghost small">Use my own track…</button>
-            <input id="reels-music-file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.wma" hidden>
-            <span id="reels-music-name" class="hint"></span></div>
-          <span class="hint">The three beats are made by the app, so they aren't anyone's recording. For a song that's trending now, post the reel with None and add the song in the Shorts, Instagram or TikTok app, which has the rights to it.</span>
+        <fieldset data-stage="shorts" id="shorts-box">
+          <legend>Shorts</legend>
+          <label>Make them with the video
+            <select data-key="shorts" data-type="number"><option value="0">No, only when I ask</option><option value="60">Up to 1 minute each</option><option value="90">Up to 90 seconds each</option><option value="180">Up to 3 minutes each</option></select></label>
+          <span class="hint">Always in portrait. A landscape video's chapters are drawn again upright for them, which takes about as long as the video did the first time; after that only changed chapters are drawn. With No, Make the Shorts makes them up to 1 minute long.</span>
+          <label class="check"><input data-key="shorts_label" type="checkbox"> "Part 1", "Part 2"… at the top of each</label>
+          <label>Sound
+            <select data-key="shorts_sound"><option value="full">The voice, and the video's music</option><option value="silent">Silent: I add a song in the YouTube app</option></select></label>
+          <span class="hint">An 11-minute recap makes 13 one-minute Shorts. YouTube takes Shorts of up to 3 minutes.</span>
         </fieldset>
         <fieldset data-stage="youtube">
           <legend>Title and thumbnail</legend>
@@ -795,7 +786,7 @@
           <span class="hint">Defaults for new projects — changing one also sets it on every project you already have.</span>
           <label>Style
             <select data-key="video_style"><option value="auto">Automatic</option><option value="motion">Pan and zoom</option><option value="stills">Stills</option></select></label>
-          <label>Format <select data-key="orientation"><option value="landscape">Landscape (YouTube)</option><option value="portrait">Portrait (Shorts, TikTok, Reels)</option></select></label>
+          <label>Format <select data-key="orientation"><option value="landscape">Landscape (YouTube)</option><option value="portrait">Portrait (TikTok, phones)</option></select></label>
           <label>Resolution
             <select data-key="resolution" data-type="number"><option value="1080">1080p (1920×1080)</option><option value="720">720p (1280×720)</option><option value="480">480p (854×480)</option><option value="360">360p (640×360)</option></select></label>
           <label class="check"><input data-key="intro_card" type="checkbox"> Open each chapter with its title card (the series' and chapter's names)</label>

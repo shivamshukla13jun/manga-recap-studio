@@ -210,6 +210,20 @@ GROUPING_SCROLL = (
 )
 
 
+# Said instead of GROUPING when the scenes were made at detection (recap/grouping.py), before their list.
+GROUPING_SET = (
+    "The pages were cut into pieces automatically, and consecutive pieces were put together into the scenes listed "
+    "below. Write one narration line per scene. One conversation is one scene: from its first bubble to its last "
+    "reply, with the faces and reactions in between, never spread over two scenes. The scenes were made without "
+    "reading, so correct them where the pictures say otherwise: join two that hold the same conversation or the "
+    "same moment, move a piece that belongs with its neighbour, and part one only where the place, the time or the "
+    "subject changes. Otherwise keep them. Every piece belongs to exactly one scene, in order. In the video each "
+    "piece stays on screen for about two seconds, so a scene of many pieces needs a line long enough to cover it: "
+    "tell the whole conversation in it. Narrate every scene: one without words still gets a line saying what the "
+    "art shows; silence is only for pieces with nothing in them."
+)
+
+
 def _slice_bounds(w: int, h: int) -> tuple[float, list[tuple[int, int]]]:
     """Scale for a piece and the row ranges (in the original) of the slices it is sent as."""
     s = min(1.0, MAX_WIDTH / w)
@@ -284,6 +298,10 @@ def _content(chapter: str, pieces: list[dict], context: str, fixed: list[dict] |
             blocks.append({"type": "text", "text": f"Speaker guesses for piece {i}: {p['speakers']}"})
     if fixed is None:
         task = GROUPING_SCROLL if scroll else GROUPING
+        if not scroll and pieces and pieces[0].get("starts") is not None:
+            firsts = [i for i, p in enumerate(pieces, 1) if p["starts"] or i == 1]
+            spans = ", ".join(f"{a}-{b - 1}" if b - a > 1 else str(a) for a, b in zip(firsts, firsts[1:] + [len(pieces) + 1]))
+            task = f"{GROUPING_SET}\nThe scenes, by piece: {spans}."
     else:
         lines = []
         for k, sc in enumerate(fixed, 1):
