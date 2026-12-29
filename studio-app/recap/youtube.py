@@ -1247,9 +1247,6 @@ def upload_notes(project: dict, part: dict) -> str:
                                         or yt.get("file") or "output/thumbnail.jpg").name)
     if part.get("srt"):
         files.append(f"  Subtitles: {Path(part['srt']).name}")
-    shorts = (project.get("output") or {}).get("shorts") or []
-    if shorts:
-        files.append(f"  Shorts: {len(shorts)} clips in the output folder's shorts folder")
     lines.append("\n".join(files))
     lines.append("In YouTube Studio:\n" + "\n".join("  " + x for x in studio_notes(project)))
     return "\n\n".join(lines) + "\n"

@@ -4307,7 +4307,7 @@ function renderShorts() {
   const out = current.output, list = (out && out.shorts) || [];
   $("#shorts-make").textContent = list.length ? "Make the Shorts again" : "Make the Shorts";
   $("#shorts-make").disabled = !out || !!(current.job && ACTIVE.includes(current.job.status));
-  $("#shorts-folder").hidden = $("#shorts-out").hidden = !list.length;
+  $("#shorts-folder").hidden = $("#shorts-out").hidden = $("#shorts-plugins").hidden = !list.length;
   $("#shorts-note").textContent = !out ? "Make the video first." : !list.length ? ""
     : shortsUpright(out) ? `${plural(list.length, "Short")}, in portrait` : "These are landscape, from before. Make them again to get them in portrait.";
   if (!list.length) return $("#shorts-player").removeAttribute("src");
@@ -6849,10 +6849,10 @@ window.RecapStudio = {
   reload: () => (current ? openProject(current.id) : loadProjects()),
   on(event, fn) { (pluginHooks[event] ||= []).push(fn); },
   // where addButton can put a button (a plugin checks for "publish" before asking for it: an older app has no such place)
-  places: ["characters", "chapters", "video", "publish", "sidebar"],
+  places: ["characters", "chapters", "video", "shorts", "publish", "sidebar"],
   // a button at the Characters stage ("characters"), beside Get chapters from a site ("chapters"), with the finished
   // video's buttons at the Video stage ("video"), with the posting services at Publish ("publish": Post to YouTube,
-  // Post to TikTok), or in the rail's Automation section ("sidebar", for what's about every project: its words, and
+  // Post to TikTok), beside Make the Shorts ("shorts": Upload to YouTube), or in the rail's Automation section ("sidebar", for what's about every project: its words, and
   // a status chip at its right, `status` now and setStatus(text, tone) later)
   addButton(where, label, onclick, { title = "", status = "" } = {}) {
     const b = el("button", { type: "button", class: where === "sidebar" || where === "video" ? "" : "ghost", title, onclick });
@@ -6867,6 +6867,7 @@ window.RecapStudio = {
       b.append(label);
       if (where === "chapters") $("#get-chapters").after(b);
       else if (where === "video") $("#output-plugins").append(b);
+      else if (where === "shorts") $("#shorts-plugins").append(b);
       else if (where === "publish") { $("#publish-plugins").append(b); renderPublishWhere(); }
       else $(".char-buttons").append(b);
     }

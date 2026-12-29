@@ -1224,7 +1224,7 @@ textarea.say-text { width: 100%; min-width: 0; resize: vertical; }
 .publish-where h2 { margin: 0; font-size: 15px; }
 .publish-plugins { display: flex; flex-wrap: wrap; gap: 8px; }
 .publish-plugins button { border-radius: 8px; }
-.publish-plugins:empty { display: none; }
+.publish-plugins:empty, .publish-plugins[hidden] { display: none; }
 #publish-none { font-size: 13px; line-height: 1.5; }
 #publish-none .link { font-size: 13px; }
 
