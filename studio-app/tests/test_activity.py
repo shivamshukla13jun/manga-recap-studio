@@ -147,6 +147,37 @@ later = next(c for c in activity.view(pid, run2.id)["chapters"] if c["name"] == 
 check("a step added later shows on the next look", later["steps"][-1] == {"kind": "said", "text": "Drafting now."},
       later["steps"][-2:])
 
+# ---- a Devin run: its steps from the agents' exports ----
+time.sleep(1.1)
+p["settings"].update(llm_provider="devin", devin_model="swe-2-1-medium")
+run3 = claude_code.Run(job, p, launch=True)
+run3.note("", "run", "Written by Devin (SWE 2.1 Medium)")
+ch3 = claude_code.Chapter({"id": "c0003", "name": "Chapter 1"})
+ch3.state = "writing"
+ch3.proc = type("Alive", (), {"poll": lambda self: None, "terminate": lambda self: None})()
+run3.chapters["Chapter 1"] = ch3
+log3 = run3.dir / "agent_Chapter_1_1.log"
+log3.write_text("All saved.\n", encoding="utf-8")
+atif = {"schema_version": "1", "steps": [
+    {"step_id": 1, "source": "system", "message": "You are Devin."},
+    {"step_id": 2, "source": "agent", "message": "", "reasoning_content": "First the request.",
+     "tool_calls": [{"tool_call_id": "c1", "function_name": "mcp_call_tool",
+                     "arguments": {"server_name": "recap-studio", "tool_name": "next_request",
+                                   "arguments": {"chapter": "Chapter 1"}}}],
+     "observation": {"results": [{"source_call_id": "c1", "content": "NEXT r/req_0001"}]}},
+    {"step_id": 3, "source": "agent", "message": "Reading the sheets.", "reasoning_content": "",
+     "tool_calls": [{"tool_call_id": "c2", "function_name": "read", "arguments": {"file_path": "E:\\x\\sheet_01.jpg"}}],
+     "observation": {"results": [{"source_call_id": "c2", "content": "[image]"}]}}]}
+(run3.dir / "agent_Chapter_1_1.atif.json").write_text(json.dumps(atif), encoding="utf-8")
+v3 = activity.view(pid, run3.id)
+c3 = next(c for c in v3["chapters"] if c["name"] == "Chapter 1")
+check("a Devin run's steps come from the agents' exports", v3["steps_from"] == "devin's export of each agent"
+      and v3["writer"] == "Devin (SWE 2.1 Medium)", v3)
+check("devin's steps: its reasoning, the app's tool by its short name, a file by its name, what came back",
+      [s["kind"] for s in c3["steps"]] == ["thinking", "tool", "result", "said", "tool", "result"]
+      and c3["steps"][0]["text"] == "First the request." and c3["steps"][1]["text"] == "next_request (Chapter 1)"
+      and c3["steps"][4]["text"] == "read sheet_01.jpg", c3["steps"])
+
 # ---- a run from before the notes, and a thumbnail redraw ----
 old = store.project_dir(pid) / "claude_code" / "20200101-000000"
 old.mkdir(parents=True)
@@ -170,11 +201,11 @@ check("a redraw: one agent, what it printed", vr["kind"] == "Thumbnail redraw" a
 # ---- the routes ----
 runs = app.get(f"/api/projects/{pid}/ai-runs").json()
 check("the runs, newest first, with what each was and who wrote it",
-      [r["id"] for r in runs] == [run2.id, run.id, "20200101-000001-redraw", "20200101-000000"]
-      and runs[0]["writer"] == "Grok (grok's default)" and runs[0]["live"] and runs[0]["kind"] == "Script"
-      and runs[2]["kind"] == "Thumbnail redraw" and not runs[3]["live"], runs)
+      [r["id"] for r in runs] == [run3.id, run2.id, run.id, "20200101-000001-redraw", "20200101-000000"]
+      and runs[0]["writer"] == "Devin (SWE 2.1 Medium)" and runs[0]["live"] and runs[1]["kind"] == "Script"
+      and runs[3]["kind"] == "Thumbnail redraw" and not runs[4]["live"], runs)
 r = app.get(f"/api/projects/{pid}/ai-activity")
-check("with no run named: the newest", r.status_code == 200 and r.json()["run"] == run2.id, r.text[:300])
+check("with no run named: the newest", r.status_code == 200 and r.json()["run"] == run3.id, r.text[:300])
 check("a run by its id", app.get(f"/api/projects/{pid}/ai-activity", params={"run": run.id}).json()["run"] == run.id)
 for bad in ("../../settings", "20990101-000000", "x"):
     r = app.get(f"/api/projects/{pid}/ai-activity", params={"run": bad})

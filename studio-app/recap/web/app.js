@@ -646,7 +646,7 @@ async function loadEnv() {
   const line = (ok, good, bad) => el("div", { class: ok ? "" : "bad" }, ok ? good : bad);
   const addon = env.gpu.addon || {};  // GPU support, the download
   // Ollama's reachability matters only when it's the writer: with another writer, the writer's name instead
-  const ollama = globals && !["claude", "claude_code", "antigravity", "grok"].includes(globals.llm_provider) && !(env.writers && env.writers[globals.llm_provider]);
+  const ollama = globals && !["claude", "claude_code", "antigravity", "grok", "devin"].includes(globals.llm_provider) && !(env.writers && env.writers[globals.llm_provider]);
   $("#env").replaceChildren(
     ollama ? line(!env.ollama_error, `Ollama: ${env.ollama_models.length} model(s)`, "Ollama: not reachable")
       : el("div", {}, `Writer: ${globals ? writerLabel() : "…"}`),
@@ -1022,17 +1022,20 @@ function renderGlobal() {
   const codeOn = globals.llm_provider === "claude_code";
   const agOn = globals.llm_provider === "antigravity";
   const gkOn = globals.llm_provider === "grok";
+  const dvOn = globals.llm_provider === "devin";
   const cloudOn = !!(env && env.writers && env.writers[globals.llm_provider]);
   $("#global-dialog .claude-only").hidden = !claudeOn;
   $("#global-dialog .claudecode-only").hidden = !codeOn;
   $("#global-dialog .antigravity-only").hidden = !agOn;
   $("#global-dialog .grok-only").hidden = !gkOn;
+  $("#global-dialog .devin-only").hidden = !dvOn;
   $("#global-dialog .cloud-only").hidden = !cloudOn;
-  $("#global-dialog .ollama-opts").hidden = claudeOn || codeOn || agOn || gkOn || cloudOn;
+  $("#global-dialog .ollama-opts").hidden = claudeOn || codeOn || agOn || gkOn || dvOn || cloudOn;
   renderWriterCards();
   if (codeOn) renderClaudeCode();
   if (agOn) renderAntigravity();
   if (gkOn) renderGrok();
+  if (dvOn) renderDevin();
   fillSelects();
   if (cloudOn) renderCloud();
   renderVoice();
@@ -1796,6 +1799,7 @@ function writerLabel() {
   if (globals.llm_provider === "claude_code") return `Claude Code (${globals.claude_code_model === "sonnet" ? "Sonnet" : "Opus"})`;
   if (globals.llm_provider === "antigravity") return `Antigravity (${agyModelName(globals.antigravity_model)})`;
   if (globals.llm_provider === "grok") return `Grok (${grokModelName(globals.grok_model)})`;
+  if (globals.llm_provider === "devin") return `Devin (${devinModelName(globals.devin_model)})`;
   return globals.llm_provider === "claude"
     ? ((env && env.claude ? env.claude.models.find((m) => m.id === globals.claude_model) : null) || { name: globals.claude_model }).name
     : service ? `${service.name} (${globals[`${globals.llm_provider}_model`] || service.default_model || "no model chosen"})`
@@ -1845,6 +1849,7 @@ const WRITER_CARDS = [
   ["claude_code", "Claude Code", "Your Claude subscription, through the Claude Code app on this PC. Nothing per recap."],
   ["antigravity", "Antigravity", "Your Google AI plan (Gemini, or Claude), through Google's agy command line on this PC. Nothing per recap."],
   ["grok", "Grok", "Your Grok plan (SuperGrok or X Premium+), through xAI's grok command line on this PC. Nothing per recap."],
+  ["devin", "Devin Desktop", "Your Devin plan, through Cognition's devin command line on this PC. Its credits per recap — the SWE models are free on the free plan."],
   ["claude", "Claude API", "Anthropic's API with your own key. A few cents a chapter."],
   ["cloud", "A cloud service", "Gemini, OpenRouter, DeepSeek, Groq or Mistral, with a key."],
   ["ollama", "Ollama, on this PC", "A local model. Free and private; the writing is plainer."],
@@ -1855,7 +1860,7 @@ function renderWriterCards() {
   if (!sel || !globals) return;
   const now = globals.llm_provider, kind = CLOUD_WRITERS.includes(now) ? "cloud" : now;
   const status = {
-    claude_code: $("#cc-status").textContent, antigravity: $("#ag-status").textContent, grok: $("#gk-status").textContent,
+    claude_code: $("#cc-status").textContent, antigravity: $("#ag-status").textContent, grok: $("#gk-status").textContent, devin: $("#dv-status").textContent,
     claude: $("#key-status").textContent,
     cloud: $("#cloud-key-status").textContent,
     ollama: env ? (env.ollama_error ? "Not reachable" : `${plural((env.ollama_models || []).length, "model")} installed`) : "",
@@ -2005,6 +2010,63 @@ $("#gk-login").addEventListener("click", async () => {
     const r = await api("/api/grok/login", { method: "POST" });
     $("#gk-status").className = "muted";
     $("#gk-status").textContent = claudeLoginSaid(r);
+  } catch (e) { notify(e.message); }
+});
+
+// Devin as the script writer (claude_code.py, devin): found on this PC and signed in? Its models, each with its price
+let devinStatus = null;  // the last /api/devin answer
+const devinModelName = (id) => !id ? "devin's default" : ((devinStatus && devinStatus.models || []).find((m) => m.id === id) || { name: id }).name;
+const devinStatusText = (st) => !st.found
+  ? "Devin's command line wasn't found on this computer. It comes with Devin Desktop (devin.ai): install or open that once, then press Check again."
+  : !st.logged_in ? `devin ${st.version} is here but not signed in.`
+  : !st.skill ? "devin is ready, but the recap-studio-narration skill isn't next to the app (.claude\\skills, beside the app's folder): its agents need the brief there."
+  : `devin ${st.version}, signed in. Ready.`;
+// the model dropdown: devin's own default, then the account's models grouped by family (the list is long)
+function devinModelOptions(sel, st, value) {
+  const models = st.models || [];
+  const known = models.some((m) => m.id === value);
+  const deflt = models.find((m) => m.default);
+  const heads = [el("option", { value: "" }, deflt ? `devin's own default (${deflt.name})` : "devin's own default"),
+    ...(value && !known ? [el("option", { value }, value)] : [])];
+  if (models.some((m) => m.family)) {
+    const families = new Map();
+    for (const m of models) {
+      if (!families.has(m.family)) families.set(m.family, []);
+      families.get(m.family).push(m);
+    }
+    sel.replaceChildren(...heads, ...[...families].map(([family, ms]) =>
+      el("optgroup", { label: family || "Others" }, ...ms.map((m) => el("option", { value: m.id }, m.name)))));
+  } else {
+    sel.replaceChildren(...heads, ...models.map((m) => el("option", { value: m.id }, m.name)));
+  }
+  sel.value = value || "";
+}
+async function renderDevin(refresh = false) {
+  const box = $("#dv-status");
+  if (refresh) box.textContent = "Checking…";
+  let st;
+  try { st = await api(`/api/devin${refresh ? "?refresh=true" : ""}`); }
+  catch (e) { box.className = "bad"; box.textContent = e.message; return; }
+  devinStatus = st;
+  $("#dv-login").hidden = !st.found || st.logged_in;
+  $("#dv-logout").hidden = !st.found || !st.logged_in;
+  box.className = st.found && st.logged_in && st.skill ? "ok" : "bad";
+  box.textContent = devinStatusText(st);
+  devinModelOptions($("#dv-model-select"), st, globals.devin_model);
+}
+$("#dv-check").addEventListener("click", () => renderDevin(true));
+$("#dv-login").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/devin/login", { method: "POST" });
+    $("#dv-status").className = "muted";
+    $("#dv-status").textContent = claudeLoginSaid(r).replace("signing in", "signing in (pick Log in with browser)");
+  } catch (e) { notify(e.message); }
+});
+$("#dv-logout").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/devin/logout", { method: "POST" });
+    if (!r.logged_out) { notify(r.error || "devin wouldn't sign out."); return; }
+    renderDevin(true);
   } catch (e) { notify(e.message); }
 });
 
@@ -6187,6 +6249,7 @@ const WRITERS = [
   ["claude_code", "Claude Code (your Claude plan)", "Claude on your Claude subscription instead of API credit: a Claude Code agent writes each chapter. Needs Claude Code on this computer (on Windows, the Claude desktop app includes it), logged in to your Claude account."],
   ["antigravity", "Antigravity (your Google AI plan)", "Gemini, or Claude where your plan has it, on your Google AI plan instead of API credit: an Antigravity agent writes each chapter. Needs Google's agy command line on this computer, signed in to your Google account."],
   ["grok", "Grok (your Grok plan)", "Grok on your SuperGrok or X Premium+ plan instead of API credit: a Grok agent writes each chapter. Needs xAI's Grok Build command line (grok) on this computer, signed in to your grok.com account."],
+  ["devin", "Devin Desktop (your Devin plan)", "Claude, GPT, SWE or the open models on your Devin plan instead of API credit: a Devin agent writes each chapter. Needs Devin Desktop on this computer, signed in to your Devin account. The SWE models are free on the free plan; the picker shows each model's cost."],
   ["openrouter", "OpenRouter", null],
   ["gemini", "Google Gemini", null],
   ["deepseek", "DeepSeek", null],
@@ -6431,11 +6494,51 @@ function grokDetails(box) {
   return box;
 }
 
+// Devin (devin): as Settings → Script writer shows it, for the setup's writer page
+function devinDetails(box) {
+  const status = el("div", { class: "muted" }, "Looking for Devin's command line…");
+  const login = el("button", { type: "button", hidden: true }, "Sign in to Devin");
+  const logout = el("button", { type: "button", hidden: true }, "Sign out");
+  const sel = el("select", { onchange: () => saveGlobal({ devin_model: sel.value }) });
+  const check = async (refresh) => {
+    let st;
+    try { st = await api(`/api/devin${refresh ? "?refresh=true" : ""}`); }
+    catch (e) { status.className = "bad"; status.textContent = e.message; return; }
+    devinStatus = st;
+    login.hidden = !st.found || st.logged_in;
+    logout.hidden = !st.found || !st.logged_in;
+    status.className = st.found && st.logged_in && st.skill ? "ok" : "bad";
+    status.textContent = st.found && st.logged_in && st.skill ? `✓ ${devinStatusText(st)}` : devinStatusText(st);
+    devinModelOptions(sel, st, globals.devin_model);
+  };
+  login.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/devin/login", { method: "POST" });
+      status.className = "muted";
+      status.textContent = claudeLoginSaid(r).replace("signing in", "signing in (pick Log in with browser)");
+    } catch (e) { notify(e.message); }
+  });
+  logout.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/devin/logout", { method: "POST" });
+      if (!r.logged_out) { notify(r.error || "devin wouldn't sign out."); return; }
+      check(true);
+    } catch (e) { notify(e.message); }
+  });
+  devinModelOptions(sel, {}, globals.devin_model);
+  box.append(status, el("div", { class: "key-row" }, login, logout, el("button", { type: "button", class: "ghost small", onclick: () => check(true) }, "Check again")),
+    el("label", {}, "Model ", sel),
+    el("span", { class: "hint" }, "Each chapter costs your Devin plan's credits — the model picker shows each one's cost (the SWE ones are free on the free plan). The writer must see the pages: pick a vision model, not SWE Flash. If credits run out, the job pauses until they reset."));
+  check(false);
+  return box;
+}
+
 function writerDetails(p) {
   const box = el("div", { class: "setup-details" });
   if (p === "claude_code") return claudeCodeDetails(box);
   if (p === "antigravity") return antigravityDetails(box);
   if (p === "grok") return grokDetails(box);
+  if (p === "devin") return devinDetails(box);
   if (p === "ollama") {
     const models = env.ollama_models.map((m) => m.name);
     if (env.ollama_error) {

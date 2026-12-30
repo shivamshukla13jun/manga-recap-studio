@@ -1782,7 +1782,7 @@ class _Ahead:
     def begin(cls, job, p):
         """For a script job that voices too (Make the recap, Continue), with an online writer and chapters to write."""
         s = p["settings"]
-        online = (s.get("llm_provider") in ("claude", "claude_code", "antigravity", "grok") or s.get("llm_provider") in cloud.PROVIDERS
+        online = (s.get("llm_provider") in ("claude", "claude_code", "antigravity", "grok", "devin") or s.get("llm_provider") in cloud.PROVIDERS
                   or (job.get("options") or {}).get("agents"))
         if not online or job["only"] or "audio" not in job["steps"] or job["id"] in _AHEAD:
             return

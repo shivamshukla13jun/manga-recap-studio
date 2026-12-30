@@ -26,6 +26,13 @@ writer tools allowed (anything else ends the run, as nobody is there to approve 
 The app's MCP server comes from the run folder's recap-writer.md (an agent file, which needs no folder trust), and
 the environment turns off what grok would borrow from the user's Claude Code and Cursor setups (their MCP servers,
 hooks, skills and rules). Nothing of the user's own grok settings is changed, and the app never touches its sign-in.
+
+Devin (Settings → Script writer → Devin Desktop) works the same way with Cognition's Devin command line, `devin -p`,
+on the user's Devin plan — its credits, with free and paid models to pick from. The run's folder holds what its
+agents work from: AGENTS.md (the brief, which devin reads at every session's start), and in its .devin folder the
+app's MCP server (mcp_config.local.json) and the run's permissions (config.local.json: reading files and the app's
+tools allowed without asking; commands and writing files denied). Nothing of the user's own devin settings is
+changed, and the app never touches its sign-in.
 """
 import base64
 import json
@@ -78,9 +85,9 @@ PAUSE = {
               "writers in Settings → Script writer."),
 }
 
-# the writers whose agents work through this module: Claude Code, Antigravity (Google's agy command line) and Grok
-# (xAI's grok command line)
-WRITERS = ("claude_code", "antigravity", "grok")
+# the writers whose agents work through this module: Claude Code, Antigravity (Google's agy command line), Grok
+# (xAI's grok command line) and Devin (Cognition's devin command line)
+WRITERS = ("claude_code", "antigravity", "grok", "devin")
 AGY_AGENT = "recap-writer"
 AGY_TOOLS = ["view_file"]  # the request's files (list_dir is a name agy no longer uses); the app's MCP tools come from .agents\mcp_config.json
 # for one run only (--settings): the app's tools allowed without asking; commands, writing and the web denied (deny
@@ -127,11 +134,39 @@ GROK_PAUSE = {
     "limit": ("Paused: your Grok plan's usage limit was reached ({detail}). Press Resume once it resets, or switch "
               "writers in Settings → Script writer."),
 }
+DEVIN_TROUBLE = {
+    "login": re.compile(r"(?i)not logged in|auth login|authentication required|invalid (token|api key)|"
+                        r"session expired|unauthorized"),
+    "limit": re.compile(r"(?i)out of credits|insufficient credits|credit balance|rate limit|usage limit|"
+                        r"limit reached|quota exceeded|out of acu"),
+    # verified against devin 3000.18: claude-haiku answered "Error: Upgrade to Pro to access this model", and
+    # swe-2-flash read a picture sheet as "Images not shown since the current model does not support them"
+    "pro": re.compile(r"(?i)upgrade to pro"),
+    "vision": re.compile(r"(?i)images not shown|does not support (them|images)|cannot (see|read|view) images"),
+}
+DEVIN_PAUSE = {
+    "missing": ("Paused: Devin's command line wasn't found on this computer. It comes with Devin Desktop "
+                "(devin.ai); install or open that once, then press Resume."),
+    "login": ("Paused: Devin isn't signed in. In Settings → Script writer, press Sign in to Devin and finish in "
+              "the browser, then press Resume."),
+    "limit": ("Paused: your Devin plan's credits ran out or its limit was reached ({detail}). Press Resume once it "
+              "resets, or switch writers in Settings → Script writer."),
+    "pro": ("Paused: this model isn't in your Devin plan (devin says: upgrade to Pro). Pick one of the free SWE "
+            "models in Settings → Script writer, then press Resume."),
+    "vision": ("Paused: this model can't see the chapter's pictures — SWE Flash and the cheap open models are "
+               "text-only. Pick a model that sees (the free SWE-2 and SWE-2.1 models do) in Settings → "
+               "Script writer, then press Resume."),
+}
+# the models offered when `devin models` can't be read (not signed in): its families, the cheap ones first
+DEVIN_MODELS = [("swe", "SWE — fast, the cheapest"), ("adaptive", "Adaptive — picks a model itself"),
+                ("sonnet", "Claude Sonnet"), ("opus", "Claude Opus — the dearest"), ("gpt", "GPT — the dearest"),
+                ("gemini", "Gemini"), ("deepseek", "DeepSeek — cheap"), ("kimi", "Kimi — cheap"), ("glm", "GLM — cheap")]
 
 RUNS: dict[str, "Run"] = {}  # run id -> run, the latest few kept so late agents still hear how it ended
 _status = {"at": 0.0, "value": None}
 _agy_status = {"at": 0.0, "value": None}
 _grok_status = {"at": 0.0, "value": None}
+_devin_status = {"at": 0.0, "value": None}
 
 
 def agent_writer(settings: dict) -> bool:
@@ -668,6 +703,165 @@ def grok_model_name(model: str) -> str:
     return grok_model_label(model) if model else "grok's default"
 
 
+# ---- the devin command (Devin Desktop) ------------------------------------------------------
+
+def find_devin() -> str | None:
+    """devin: on PATH, or inside Devin Desktop's install (Windows: %LOCALAPPDATA%\\Programs\\Devin)."""
+    found = shutil.which("devin")
+    if found:
+        return found
+    home = Path.home()
+    if system.WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        places = [local / "Programs" / "Devin" / "resources" / "app" / "extensions" / "windsurf" / "devin" / "bin"
+                  / "devin.exe"]
+    else:
+        places = [home / ".local/bin/devin", Path("/usr/local/bin/devin")]
+    return next((str(p) for p in places if p.is_file()), None)
+
+
+def _devin_env() -> dict:
+    """devin's environment: the member's own (on Linux without what the AppImage's Python set for itself), with
+    nothing DEVIN_* — a run's flags are its own, not borrowed from a devin session the app may have started in."""
+    env = dict(os.environ) if system.WINDOWS else system.outside_env()
+    return {k: v for k, v in env.items() if not k.startswith("DEVIN_")}
+
+
+def _devin(cli, *args, timeout=60) -> subprocess.CompletedProcess:
+    return subprocess.run([cli, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, env=_devin_env(), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+
+def parse_devin_models(text: str) -> list[dict]:
+    """`devin models list --format json`: the families and their variants, each with the cost tier on this plan
+    (Free / Low cost / Med cost / High cost — the SWE models are the free ones) and its price as the list shows
+    it. Fusion variants (a writing model paired with a sidekick, a thousand combinations) are skipped: a writing
+    job has no use for a sidekick. Falls back to the text format's rows when given that instead."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("families"), list):
+        models = []
+        for fam in data["families"]:
+            if fam.get("slug") == "fusion":
+                continue
+            for v in fam.get("variants") or []:
+                if not v.get("model_uid") or str(v["model_uid"]).startswith("fusion"):
+                    continue
+                tier = v.get("cost_tier") or ""
+                name = v.get("label") or v["model_uid"]
+                models.append({"id": v["model_uid"], "name": f"{name} ({tier})" if tier else name,
+                               "tier": tier, "family": fam.get("family_label") or "",
+                               "price": v.get("cost_summary") or ""})
+        return models
+    models, family, fusion = [], "", False
+    for line in text.splitlines():
+        head = re.match(r"^([A-Z].*?)\s*\(([\w.-]+)\)\s*$", line)
+        if head:
+            family, fusion = head.group(1), head.group(2) == "fusion"
+            continue
+        m = re.match(r"^  (\S+)\s{2,}(.+?)\s{2,}\[(.*?)\]\s*$", line)
+        if not m or fusion:
+            continue
+        price = re.search(r"\$([0-9.]+) / 1M Input", m.group(3))
+        tier = f"${price.group(1)}/1M" if price else ""
+        models.append({"id": m.group(1), "name": m.group(2).strip() + (f" ({tier})" if tier else ""),
+                       "tier": tier, "family": family})
+    return models
+
+
+def devin_model_label(model: str, tier: str = "") -> str:
+    """A model's id as a name: swe-1-6-fast is SWE 1.6 Fast (digits either side of a hyphen are a version's dot),
+    with its cost tier when known."""
+    model = re.sub(r"(?<=\d)-(?=\d)", ".", model)
+    words = [w.upper() if w.lower() in ("swe", "gpt", "glm") else w for w in model.split("-")]
+    name = " ".join(w if any(c.isdigit() for c in w) or w.isupper() else w.capitalize() for w in words) or model
+    return f"{name} ({tier})" if tier else name
+
+
+def devin_model_name(model: str) -> str:
+    """A model's name for labels; "devin's default" when none is set."""
+    return devin_model_label(model) if model else "devin's default"
+
+
+def devin_status(refresh: bool = False) -> dict:
+    """Whether devin is on this computer and signed in, and the account's models (asked at most once a minute
+    unless refresh). `devin auth status` answers in words ("Not logged in."); `devin models list` needs the
+    sign-in, so before it the documented families are offered instead."""
+    if not refresh and _devin_status["value"] and time.time() - _devin_status["at"] < 60:
+        return _devin_status["value"]
+    cli = find_devin()
+    out = {"found": False, "path": cli or "", "version": "", "logged_in": False,
+           "models": [{"id": m, "name": n} for m, n in DEVIN_MODELS], "skill": SKILL.is_dir()}
+    if cli:
+        try:
+            r = _devin(cli, "--version", timeout=30)
+            m = re.search(r"devin\s+(\d[\w.-]*)", r.stdout)  # ("devin 3000.18.2 (b22fc24837bd)")
+            out["found"] = bool(m)
+            out["version"] = m.group(1) if m else ""
+            if m:
+                r = _devin(cli, "auth", "status", timeout=30)
+                words = (r.stdout + r.stderr).strip()
+                out["logged_in"] = r.returncode == 0 and "not logged in" not in words.lower()
+                if not out["logged_in"]:
+                    out["error"] = words[-300:]
+                else:
+                    r = _devin(cli, "models", "list", "--format", "json", timeout=60)
+                    if r.returncode == 0:
+                        models = parse_devin_models(r.stdout)
+                        if models:
+                            out["models"] = models
+            else:
+                out["error"] = "The devin found isn't Cognition's: " + (r.stdout or r.stderr).strip()[:120]
+        except (OSError, subprocess.SubprocessError) as e:
+            out["error"] = str(e)[:200]
+    _devin_status.update(at=time.time(), value=out)
+    return out
+
+
+def devin_login() -> dict:
+    """Open a console window (a terminal on Linux) running `devin auth login`, which asks how (pick "Log in with
+    browser") and opens the browser to sign in. It starts in an empty folder of the app's."""
+    cli = find_devin()
+    if not cli:
+        raise RuntimeError("Devin's command line wasn't found on this computer.")
+    folder = store.DATA_ROOT / "devin"
+    folder.mkdir(parents=True, exist_ok=True)
+    started = not system.SERVER and system.in_terminal([cli, "auth", "login"], env=_devin_env(), cwd=folder)
+    _devin_status["value"] = None
+    return {"started": started, "command": (f'"{cli}"' if " " in cli else cli) + " auth login"}
+
+
+def devin_logout() -> dict:
+    """`devin auth logout`: drop the stored credentials. Nothing is signed out anywhere else — Devin Desktop's
+    own sign-in, and the browser's, are theirs."""
+    cli = find_devin()
+    if not cli:
+        raise RuntimeError("Devin's command line wasn't found on this computer.")
+    r = _devin(cli, "auth", "logout", timeout=30)
+    _devin_status["value"] = None
+    done = r.returncode == 0
+    return {"logged_out": done, "error": "" if done else (r.stdout + r.stderr).strip()[:200]}
+
+
+def write_devin_files(folder: Path, brief: str, url: str, headers: dict):
+    """What a devin agent works from, in its run's folder: AGENTS.md with the brief (read at every session's
+    start), the app's MCP server in .devin (a project MCP file loads even with the trust check off) and the run's
+    permissions in devin-config.json — passed to devin with --config, since a project's own permissions file is
+    not enforced then. Reading files and the app's tools are allowed without asking; commands and writing files
+    are denied. No subagents: one agent writes the chapter."""
+    (folder / "AGENTS.md").write_text(brief, encoding="utf-8")
+    devin = folder / ".devin"
+    devin.mkdir(exist_ok=True)
+    server = {"url": url, "transport": "http", **({"headers": headers} if headers else {})}
+    (devin / "mcp_config.local.json").write_text(json.dumps({"mcpServers": {SERVER: server}}, indent=1),
+                                                 encoding="utf-8")
+    config = {"permissions": {"allow": ["read", "grep", "glob", f"mcp__{SERVER}__*"], "deny": ["exec", "edit"]},
+              "subagents_enabled": False}
+    (folder / "devin-config.json").write_text(json.dumps(config, indent=1), encoding="utf-8")
+
+
 # ---- requests ----------------------------------------------------------------------
 
 def stream_words(text: str) -> str:
@@ -833,7 +1027,12 @@ class Run:
         # (a Claude Code session's own agents, launch False, are Claude Code's whatever the project's writer)
         self.agy = launch and s.get("llm_provider") == "antigravity"
         self.grok = launch and s.get("llm_provider") == "grok"
-        if self.agy:
+        self.devin = launch and s.get("llm_provider") == "devin"
+        if self.devin:
+            self.model = s.get("devin_model") or ""  # "": devin's own default
+            self.label = f"Devin ({devin_model_name(self.model)})"
+            self.trouble, self.pause, self.read_with = DEVIN_TROUBLE, DEVIN_PAUSE, "your read tool"
+        elif self.agy:
             self.model = s.get("antigravity_model") or ""  # "": agy's own default
             self.label = f"Antigravity ({agy_model_name(self.model)})"
             self.trouble, self.pause, self.read_with = AGY_TROUBLE, AGY_PAUSE, "your view_file tool"
@@ -865,7 +1064,8 @@ class Run:
 
     def _status(self) -> dict:
         """The writer's command line: where it is and whether it's signed in (asked afresh)."""
-        return (agy_status if self.agy else grok_status if self.grok else status)(refresh=True)
+        return (devin_status if self.devin else agy_status if self.agy
+                else grok_status if self.grok else status)(refresh=True)
 
     def note(self, chapter: str, kind: str, text: str):
         """One line of what went on between the app and the agents, in the run's activity.jsonl (Watch the AI:
@@ -902,14 +1102,22 @@ class Run:
         if self.grok:
             write_grok_files(self.dir, brief, app_url() + "/mcp", headers)
             return
+        if self.devin:
+            write_devin_files(self.dir, brief, app_url() + "/mcp", headers)
+            return
         (self.dir / "brief.md").write_text(brief, encoding="utf-8")
         mcp_server = {"type": "http", "url": app_url() + "/mcp", **({"headers": headers} if headers else {})}
         (self.dir / "mcp.json").write_text(json.dumps({"mcpServers": {SERVER: mcp_server}}, indent=1), encoding="utf-8")
 
     def command(self, prompt: str) -> list[str]:
         """The command line that starts an agent: Claude Code with only the Read tool and this app's MCP tools, agy
-        as the run folder's recap-writer agent (only reading files, and the app's tools) on this run's settings, or
-        grok as its recap-writer agent with only read_file and the app's two writer tools allowed."""
+        as the run folder's recap-writer agent (only reading files, and the app's tools) on this run's settings,
+        grok as its recap-writer agent with only read_file and the app's two writer tools allowed, or devin in the
+        run's folder (its AGENTS.md, MCP server and permissions) with the workspace trust check off for the
+        headless run."""
+        if self.devin:
+            return [self.cli, "-p", prompt, *(["--model", self.model] if self.model else []),
+                    "--respect-workspace-trust", "false", "--config", str(self.dir / "devin-config.json")]
         if self.agy:
             return [self.cli, "-p", prompt, "--agent", AGY_AGENT, "--settings", str(self.dir / "agy_settings.json"),
                     *(["--model", self.model] if self.model else []),
@@ -937,9 +1145,16 @@ class Run:
         if self.grok:  # (grok calls MCP tools through use_tool, by their full names)
             prompt += (f" Call the app's tools with use_tool: {SERVER}__next_request and {SERVER}__submit_answer "
                        "(no other tools of the app's).")
-        env = _agy_env() if self.agy else _grok_env() if self.grok else _env()
+        if self.devin:  # (devin calls MCP tools through its mcp_call_tool, by server and tool name)
+            prompt += (f' The {SERVER} server\'s tools are next_request and submit_answer: call them with '
+                       f'mcp_call_tool (server_name "{SERVER}"). Never run commands, never write or edit files: '
+                       "everything you need is reading files and those two tools.")
+        env = _devin_env() if self.devin else _agy_env() if self.agy else _grok_env() if self.grok else _env()
+        cmd = self.command(prompt)
+        if self.devin:  # (its steps, written after each turn — print mode's own output is only the last answer)
+            cmd += ["--export", str(self.dir / f"agent_{slug(ch.name)}_{ch.launches}.atif.json")]
         with open(log, "wb") as f:
-            ch.proc = subprocess.Popen(self.command(prompt), cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
+            ch.proc = subprocess.Popen(cmd, cwd=self.dir, stdout=f, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, env=env, creationflags=NO_WINDOW)
         ch.logs.append(log)
         self.note(ch.name, "start", f"Agent started (try {ch.launches})" + (f", {self.label}" if ch.launches == 1 else ""))
@@ -951,7 +1166,7 @@ class Run:
             text = ch.logs[-1].read_text(encoding="utf-8", errors="replace").strip()
         except (OSError, IndexError):
             return ""
-        return text if self.agy or self.grok else stream_words(text)
+        return text if self.agy or self.grok or self.devin else stream_words(text)
 
     def _watch(self, ch: Chapter):
         """While a chapter waits for its agent: if the agent stopped, find out why, and start another (pausing
@@ -1401,7 +1616,7 @@ def write_script(job, p):
     opts = job.get("options") or {}
     s = p["settings"]
     launch = opts.get("agents", "app") != "session"
-    own = ({"antigravity": "antigravity_workers", "grok": "grok_workers"}.get(s.get("llm_provider"))
+    own = ({"antigravity": "antigravity_workers", "grok": "grok_workers", "devin": "devin_workers"}.get(s.get("llm_provider"))
            if launch else None) or "claude_code_workers"
     workers = max(1, min(8, int(opts.get("workers") or s.get(own) or 4)))
     todo = plan(job, p)

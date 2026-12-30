@@ -172,6 +172,8 @@ def _tool_text(name: str, args) -> str:
         return f"{name} {Path(str(path)).name}"
     if name == "search_tool":
         return f"search_tool ({args.get('query', '')})"
+    if not args:
+        return name
     return _short(f"{name} {json.dumps(args, ensure_ascii=False)}", 300)
 
 
@@ -242,6 +244,49 @@ def _claude_steps(rows: list) -> list[dict]:
         elif kind == "result" and r.get("is_error") and r.get("result"):
             steps.append({"kind": "error", "text": _short(r["result"], SAID_MAX)})
     return steps
+
+
+def _devin_steps(rows: list) -> list[dict]:
+    """devin's export (--export, the ATIF conversation: system, user and agent steps, each agent step with its
+    reasoning, its tool calls and what came back). devin calls the app's tools through mcp_call_tool, by name."""
+    steps = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if str(r.get("reasoning_content") or "").strip():
+            steps.append({"kind": "thinking", "text": _short(r["reasoning_content"], SAID_MAX)})
+        if r.get("source") == "agent" and str(r.get("message") or "").strip():
+            steps.append({"kind": "said", "text": _short(r["message"], SAID_MAX)})
+        for call in r.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            name, args = str(call.get("function_name", "")), call.get("arguments")
+            if name == "mcp_call_tool" and isinstance(args, dict):  # (by server and tool name, as grok's use_tool)
+                name, args = str(args.get("tool_name", "mcp_call_tool")), args.get("arguments") or {}
+            elif name == "mcp_list_tools":
+                name, args = "list tools", {}
+            steps.append({"kind": "tool", "text": _tool_text(name, args)})
+        obs = r.get("observation")
+        if isinstance(obs, dict):
+            for res in obs.get("results") or []:
+                if not isinstance(res, dict):
+                    continue
+                text = _result_text(res.get("content"))
+                if not text or text == "[]":
+                    continue
+                bad = re.search(r"(?i)permission required|denied|not allowed|error:|failed", text[:200])
+                steps.append({"kind": "error" if bad else "result", "text": text})
+    return steps
+
+
+def _atif(log: Path) -> list[dict]:
+    """The agent step rows of the devin export beside this log (agent_X_1.atif.json); empty while it's mid-write."""
+    f = log.parent / (log.stem + ".atif.json")
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data.get("steps") if isinstance(data, dict) and isinstance(data.get("steps"), list) else []
 
 
 def _grok_sessions(d: Path) -> list[dict]:
@@ -401,7 +446,9 @@ def view(pid: str, run_id: str) -> dict:
                 if len(agent_logs) > 1:
                     steps.append({"kind": "try", "text": f"Agent {i}"})
                 rows = _rows(log)
-                if writer.startswith("Claude Code") and any(isinstance(r, dict) for r in rows):
+                if writer.startswith("Devin") and _atif(log):
+                    steps += _devin_steps(_atif(log))
+                elif writer.startswith("Claude Code") and any(isinstance(r, dict) for r in rows):
                     steps += _claude_steps(rows)
                 else:  # what it printed (Antigravity, grok without its records, an older Claude Code run)
                     text = _tail(log, 20000).strip()
@@ -423,6 +470,7 @@ def view(pid: str, run_id: str) -> dict:
             "live": run is not None, "now": now, "folder": str(d),
             "notes": [n for n in notes if not n["chapter"]], "chapters": chapters,
             "steps_from": ("grok's records of each agent" if grok and sessions
+                           else "devin's export of each agent" if writer.startswith("Devin")
                            else "Claude Code's stream" if writer.startswith("Claude Code")
                            else "what the agent printed")}
 

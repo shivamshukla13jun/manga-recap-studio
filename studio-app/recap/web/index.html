@@ -582,7 +582,7 @@
         <span class="hint">Who writes the narration, suggests titles and names the characters. One for every project.</span>
         <div id="writer-cards" class="gs-cards" role="radiogroup" aria-label="Writer"></div>
         <label class="writer-select-row">Writer
-          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="antigravity">Antigravity (your Google AI plan, an agent per chapter)</option><option value="grok">Grok (your Grok plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
+          <select data-key="llm_provider"><option value="ollama">Local model (Ollama)</option><option value="claude">Claude (Anthropic API, whole chapter at once)</option><option value="claude_code">Claude Code (your Claude plan, an agent per chapter)</option><option value="antigravity">Antigravity (your Google AI plan, an agent per chapter)</option><option value="grok">Grok (your Grok plan, an agent per chapter)</option><option value="devin">Devin Desktop (your Devin plan, an agent per chapter)</option><option value="openrouter">OpenRouter (many companies' models, one key)</option><option value="gemini">Google Gemini</option><option value="deepseek">DeepSeek</option><option value="groq">Groq</option><option value="mistral">Mistral</option></select></label>
         <div class="claude-only">
           <label>Claude model <select data-key="claude_model" id="claude-model-select"></select></label>
           <span id="claude-model-note" class="hint"></span>
@@ -651,6 +651,22 @@
           <label>Model <select data-key="grok_model" id="gk-model-select"><option value="">grok's own default</option></select></label>
           <label>Chapters at once <input data-key="grok_workers" type="number" min="1" max="8"></label>
           <span class="hint">Each agent may only read its request's files and use Recap Studio's two writer tools: no commands, no writing files, no web, no memory, and nothing from your Claude Code or Cursor setup. That's set for each run, so your own grok settings stay as they are.</span>
+        </div>
+        <div class="devin-only">
+          <span class="hint">Uses your Devin plan through Cognition's devin command line, not API credit: Claude, GPT, Gemini, SWE or the open models — the SWE-2 and SWE-2.1 ones are free on the free plan. For each chapter the app starts a fresh devin agent that reads every picture, a few chapters at a time, and saves its answers as it would Claude's. The agents follow the brief in the recap-studio-narration skill. Suggest names, titles and translations use it too.</span>
+          <div class="key-box">
+            <span class="field-head">Devin</span>
+            <div id="dv-status" class="muted"></div>
+            <div class="key-row">
+              <button id="dv-login" type="button" class="ghost small">Sign in to Devin</button>
+              <button id="dv-logout" type="button" class="ghost small">Sign out</button>
+              <button id="dv-check" type="button" class="ghost small">Check again</button>
+            </div>
+            <span class="hint">Signing in opens a window that asks how: pick Log in with browser and finish in your browser. devin keeps the sign-in on this PC; the app never sees it. Sign out drops it from this PC — Devin Desktop's own sign-in, and the browser's, stay as they are.</span>
+          </div>
+          <label>Model <select data-key="devin_model" id="dv-model-select"><option value="">devin's own default</option></select></label>
+          <label>Chapters at once <input data-key="devin_workers" type="number" min="1" max="8"></label>
+          <span class="hint">The picker shows each model's cost on your plan — the free ones (SWE-2, SWE-2.1) cost nothing. The writer must SEE the pages: SWE Flash and the cheap open models are text-only, so pick a vision model (the free SWE-2 and SWE-2.1 ones see; a text-only choice pauses the job with the reason). Each agent may only read its request's files and use Recap Studio's tools: no commands, no writing files. That's set for each run, so your own devin settings stay as they are.</span>
         </div>
         <div class="cloud-only">
           <label>Service

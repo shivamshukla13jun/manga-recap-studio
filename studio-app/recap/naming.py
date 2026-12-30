@@ -143,6 +143,9 @@ def writer_label(s: dict, task: str = "helper") -> str:
     if provider == "grok":
         from . import claude_code
         return f"Grok ({claude_code.grok_model_name(s.get('grok_model') or '')})"
+    if provider == "devin":
+        from . import claude_code
+        return f"Devin ({claude_code.devin_model_name(s.get('devin_model') or '')})"
     if provider in cloud.PROVIDERS:
         info = cloud.PROVIDERS[provider]
         return f"{info['name']} ({_model(s, provider, task)})"

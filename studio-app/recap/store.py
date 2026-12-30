@@ -63,6 +63,9 @@ DEFAULT_SETTINGS = {
     # "grok": xAI's Grok Build command line on the user's Grok plan, one agent per chapter (claude_code.py)
     "grok_model": "",                # an id `grok models` lists ("grok-4.7", "grok-4.7-build-fast"); "": grok's default
     "grok_workers": 4,               # chapters Grok's agents work on at once
+    # "devin": Cognition's devin command line on the user's Devin plan, one agent per chapter (claude_code.py)
+    "devin_model": "swe-2-1-medium",  # verified: sees the pages and free on the free plan; the picker lists all
+    "devin_workers": 2,              # chapters Devin's agents work on at once (each costs the plan's credits)
     "openrouter_model": "",          # chosen from OpenRouter's list (e.g. "google/gemini-3.8-flash")
     "gemini_model": "gemini-3.8-flash",
     "deepseek_model": "deepseek-flash",
@@ -211,7 +214,8 @@ DEFAULT_SETTINGS = {
 # script, the voice and the video format. Everything else is per project.
 GLOBAL_KEYS = {
     "llm_provider", "claude_model", "claude_code_model", "claude_code_workers", "antigravity_model",
-    "antigravity_workers", "grok_model", "grok_workers", "ollama_url", "ollama_model", "use_vision", "panels_per_batch",
+    "antigravity_workers", "grok_model", "grok_workers", "devin_model", "devin_workers", "ollama_url", "ollama_model",
+    "use_vision", "panels_per_batch",
     "temperature", "voice_provider", "edge_voice", "elevenlabs_voice", "elevenlabs_model", "speed",
     "chatterbox_voice", "chatterbox_language",
     "narration_language",
