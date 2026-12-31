@@ -468,7 +468,7 @@
             <select data-key="video_style"><option value="auto">Automatic</option><option value="motion">Pan and zoom</option><option value="stills">Stills</option></select></label>
           <label class="check"><input data-key="intro_card" type="checkbox"> Open each chapter with its title card (the series' and chapter's names)</label>
           <label>Effect on every scene
-            <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option></select></label>
+            <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option><option value="cinematic">Cinematic camera: a new framing every 1.6 s, punch-in and blur at each cut</option></select></label>
           <span class="hint">Automatic gives scenes with a hit or loud beat a quick punch and shake; the rest play plain. Any other choice puts that move on every scene in the video.</span>
           <div class="effect-row"><button type="button" id="effect-preview" class="ghost small">Preview it</button>
             <video id="effect-preview-video" class="effect-preview" muted loop playsinline controls hidden></video></div>
@@ -505,7 +505,7 @@
           <span class="hint">Clean up the art cleans and sharpens manhwa, manhua and webtoon pictures while keeping the drawing as it is (a model trained on them only); the other choices repaint every picture in an anime style, by AnimeGANv2 (either needs its model: Settings → Video). The first video made this way processes each picture once (a few seconds each on the CPU); the results are kept in the project's anime folder and reused.</span>
           <label>Minimum seconds per scene <input data-key="min_panel_seconds" type="number" step="0.1" min="0.5"></label>
           <label>Pause after narration (s) <input data-key="pad_seconds" type="number" step="0.05" min="0"></label>
-          <label>Crossfade (s) <input data-key="transition_seconds" type="number" step="0.05" min="0" max="2"></label>
+          <label>Crossfade (s) <input data-key="transition_seconds" type="number" step="0.05" min="0" max="2"></label> <label>Change between scenes <select data-key="transition_style"><option value="fade">Crossfade</option><option value="mixed">Mixed: ripple, whip, slice and dots in turn</option><option value="ripple">Ripple</option><option value="whip">Whip</option><option value="slice">Slice</option><option value="dots">Halftone dots</option></select></label> <label>Look <select data-key="scene_look"><option value="none">None</option><option value="bw">Black and white</option><option value="rain">Rain</option><option value="bw_rain">Black and white with rain</option></select></label>
           <label>Split into parts
             <select data-key="video_split"><option value="none">One video</option><option value="chapters">Every few chapters</option><option value="hours">Every few hours</option></select></label>
           <label id="split-chapters-row">Chapters per video <input data-key="video_split_chapters" type="number" min="1" max="1000"></label>
@@ -809,7 +809,7 @@
             <select data-key="resolution" data-type="number"><option value="1080">1080p (1920×1080)</option><option value="720">720p (1280×720)</option><option value="480">480p (854×480)</option><option value="360">360p (640×360)</option></select></label>
           <label class="check"><input data-key="intro_card" type="checkbox"> Open each chapter with its title card (the series' and chapter's names)</label>
           <label>Effect on every scene
-            <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option></select></label>
+            <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option><option value="cinematic">Cinematic camera: a new framing every 1.6 s, punch-in and blur at each cut</option></select></label>
           <label>When the video is made
             <select data-key="video_done"><option value="">Do nothing</option><option value="open">Play it</option><option value="folder">Open the output folder</option></select></label>
           <label>Frame rate
@@ -818,7 +818,7 @@
             <select data-key="motion_focus"><option value="center">The middle of the scene</option><option value="subject">The scene's main subject</option></select></label>
           <label>Minimum seconds per scene <input data-key="min_panel_seconds" type="number" step="0.1" min="0.5"></label>
           <label>Pause after narration (s) <input data-key="pad_seconds" type="number" step="0.05" min="0"></label>
-          <label>Crossfade (s) <input data-key="transition_seconds" type="number" step="0.05" min="0" max="2"></label>
+          <label>Crossfade (s) <input data-key="transition_seconds" type="number" step="0.05" min="0" max="2"></label> <label>Change between scenes <select data-key="transition_style"><option value="fade">Crossfade</option><option value="mixed">Mixed: ripple, whip, slice and dots in turn</option><option value="ripple">Ripple</option><option value="whip">Whip</option><option value="slice">Slice</option><option value="dots">Halftone dots</option></select></label> <label>Look <select data-key="scene_look"><option value="none">None</option><option value="bw">Black and white</option><option value="rain">Rain</option><option value="bw_rain">Black and white with rain</option></select></label>
         </details>
         <details class="details-adv">
           <summary>Performance</summary>

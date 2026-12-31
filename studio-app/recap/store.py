@@ -131,8 +131,14 @@ DEFAULT_SETTINGS = {
     # each chapter's video opens with a title card (the series' and the chapter's names, video.IntroSegment)
     "intro_card": True,
     # a move put on every scene's shot (Clip.placement): "auto" punches where a hit or loud beat is heard,
-    # "none" leaves all still, or one of "impact", "zoom", "shake", "flash" on every scene
+    # "none" leaves all still, or one of "impact", "zoom", "shake", "flash", "cinematic" (a camera that cuts
+    # every 1.6 s, see video.CINE_*) on every scene
     "panel_effect": "auto",
+    # the change between scenes (fx.py): "fade" a crossfade, "mixed" ripple, whip, slice and dots in turn, or one
+    # of "ripple", "whip", "slice", "dots" on every change; those last at least 0.3 s
+    "transition_style": "fade",
+    # a look drawn over every frame (fx.look): "none", "bw" (black and white), "rain" or "bw_rain"
+    "scene_look": "none",
     # what happens on this PC when a render finishes: "" nothing, "open" plays the video, "folder" opens output
     "video_done": "",
     "motion": True,
@@ -233,7 +239,8 @@ VIDEO_KEYS = (
     "orientation", "resolution", "fps", "video_style", "motion", "motion_focus", "remove_text", "trim_margins",
     "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop", "min_panel_seconds",
     "webtoon_video", "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done",
-    "pad_seconds", "transition_seconds", "video_split", "video_split_chapters", "video_split_hours", "editor_export",
+    "pad_seconds", "transition_seconds", "transition_style", "scene_look",
+    "video_split", "video_split_chapters", "video_split_hours", "editor_export",
     "editor_transition", "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font",
     "anime_style",
     "shorts", "shorts_label", "shorts_sound",

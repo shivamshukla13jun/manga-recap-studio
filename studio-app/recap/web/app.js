@@ -3932,9 +3932,7 @@ async function runStep(step) {
       "Chapters already rendered and unchanged are reused, so only what's new is drawn — or the whole video is drawn again.",
       [{ value: "missing", label: "Render what changed", primary: true },
        { value: "redo", label: "Re-render everything", danger: true }]);
-    // the voice is checked first (unless the project skips it): a line fixed there re-renders its chapter
-    const skip = new Set(current.settings.skip_steps || []);
-    if (go) runSteps(skip.has("voicecheck") ? ["video"] : ["voicecheck", "video"], null, go);
+    if (go) runSteps(["video"], null, go);
     return;
   }
   const info = STEP_INFO[step];
@@ -5830,7 +5828,7 @@ $("#effect-preview").addEventListener("click", async (e) => {  // a few seconds 
 const VIDEO_PREF_KEYS = ["orientation", "resolution", "fps", "video_style", "motion", "motion_focus",
   "remove_text", "trim_margins", "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop",
   "webtoon_video", "min_panel_seconds",
-  "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done", "pad_seconds", "transition_seconds",
+  "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done", "pad_seconds", "transition_seconds", "transition_style", "scene_look",
   "video_split", "video_split_chapters", "video_split_hours", "editor_export", "editor_transition",
   "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font", "anime_style"];
 $("#video-defaults").addEventListener("click", async () => {

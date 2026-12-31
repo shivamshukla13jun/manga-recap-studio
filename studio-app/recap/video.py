@@ -27,7 +27,7 @@ import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw
 
-from . import captions, fonts, outpaint
+from . import captions, fonts, fx, outpaint
 from .panels import imread
 from .scenes import stack
 from .tts import SAMPLE_RATE
@@ -128,6 +128,20 @@ PAN_OVERFLOW = 1.5
 IMPACT_SECONDS = 0.7
 IMPACT_PX = 10.0
 FLASH_SECONDS = 0.25  # a "flash" scene's white flash-in
+# the cinematic camera (a "cinematic" scene, Clip._cinematic): a new framing every CINE_CUT_SECONDS, cycling through
+# these zooms (wide, close, medium, extreme close); a close-up aims at the subject, else the upper third
+CINE_CUT_SECONDS = 1.6
+CINE_ZOOMS = (1.05, 1.45, 1.25, 1.55)
+CINE_CLOSE = 1.4       # a framing at least this tight is a close-up
+CINE_DRIFT = 0.10      # how far a shot drifts across the picture (a fraction of it), at a steady pace
+CINE_HEADROOM = 1.02   # the picture covers the frame with this much to spare, so a shake never shows its edge
+CINE_PUNCH = 0.14      # the punch-in at each cut, settling in about a fifth of a second
+CINE_PUNCH_DECAY = 9.0
+CINE_SHAKE = 9.0       # px at 1920 wide, after each cut, dying away fast
+CINE_SHAKE_DECAY = 14.0
+CINE_FLASH_SECONDS = 0.16  # just after a cut the frame softens and lifts in brightness, back to normal over this
+CINE_BLUR = 5.0        # the softening's blur at 1080 high
+CINE_LIFT = 22.0       # the brightness lift at a cut
 
 # the sides behind a fitted picture (the backdrop settings): "blur" is its zoomed copy;
 # "video" plays the project's backdrop file behind it — a folder holding its one video
@@ -196,6 +210,29 @@ class VideoBg:
         return self._last
 
 
+def _cine_fit(pw: int, ph: int, W: int, H: int) -> tuple[str, float, float]:
+    """A picture on the cinematic camera: (mode, its scale at the base framing, its largest scale). A picture too tall
+    or wide to frame is panned through at the scale that fills the frame's width or height; any other covers the frame
+    and is framed in turn (see Clip._cinematic)."""
+    if ph * (W / pw) > H * PAN_OVERFLOW:
+        s = W / pw * CINE_HEADROOM
+        return "cine_pan_v", s, s * (1 + CINE_PUNCH)
+    if pw * (H / ph) > W * PAN_OVERFLOW:
+        s = H / ph * CINE_HEADROOM
+        return "cine_pan_h", s, s * (1 + CINE_PUNCH)
+    s = max(W / pw, H / ph) * CINE_HEADROOM
+    return "cine", s, s * max(CINE_ZOOMS) * (1 + CINE_PUNCH)
+
+
+def _drift(aim: float, half: float, span: float, flip: bool) -> tuple[float, float]:
+    """A shot's aim across the picture (fractions), from one side of its span to the other, steadily: span long, kept
+    where the frame stays on the picture (half: the frame's half-size in picture fractions), flipped for every other shot."""
+    lo, hi = half, 1 - half
+    span = min(span, hi - lo)
+    a = min(max(aim - span / 2, lo), hi - span)
+    return (a + span, a) if flip else (a, a + span)
+
+
 class Clip:
     def __init__(self, img: np.ndarray, duration: float, W: int, H: int, motion: bool, focus=None,
                  effect=None, fill=False, backdrop=None, bg_alpha=0.85, bg_kind="blur"):
@@ -213,7 +250,10 @@ class Clip:
         ph, pw = img.shape[:2]
         margin = 1.0  # the panel touches the frame's edges, like recap videos do
         self.mode, s_max = None, None
-        if fill:
+        self.subject = (float(focus[0]), float(focus[1])) if focus else (0.5, 1 / 3)  # a close-up's aim
+        if effect == "cinematic":
+            self.mode, fit, s_max = _cine_fit(pw, ph, W, H)
+        elif fill:
             # a little past exactly covering (1.04), so a shake or punch never shows a sliver of backdrop
             s_w, s_h = W / pw, H / ph
             if ph * s_w > H * PAN_OVERFLOW:
@@ -306,7 +346,10 @@ class Clip:
             np.copyto(out, self._still)
             return out
         W, H, pw, ph = self.W, self.H, self.pw, self.ph
-        s, tx, ty = self.placement(_ease(t / self.duration) if self.duration > 0 else 1.0)
+        if self.effect == "cinematic":
+            s, tx, ty = self._cinematic(t)
+        else:
+            s, tx, ty = self.placement(_ease(t / self.duration) if self.duration > 0 else 1.0)
         k = s / self.pre  # scale relative to the pre-shrunk image
         b = self.vbg.frame(t) if self.vbg is not None else None
         if b is None:  # the blurred copy — or the fallback when the backdrop video can't be read
@@ -323,6 +366,8 @@ class Clip:
             M = np.float32([[k, 0, tx - x0], [0, k, ty - y0]])
             out[y0:y1, x0:x1] = cv2.warpAffine(self.img, M, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR,
                                                borderMode=cv2.BORDER_CONSTANT)
+        if self.effect == "cinematic" and self.mode == "cine":
+            self._cut_look(out, math.fmod(t, CINE_CUT_SECONDS))
         if self._white is not None and t < FLASH_SECONDS:  # a hit of white that fades as the shot settles in
             np.copyto(out, cv2.addWeighted(out, 1 - 0.85 * (1 - t / FLASH_SECONDS), self._white,
                                            0.85 * (1 - t / FLASH_SECONDS), 0))
@@ -330,10 +375,49 @@ class Clip:
             self._still = out.copy()
         return out
 
+    def _cinematic(self, t: float) -> tuple[float, float, float]:
+        """Where the picture is at t seconds on the cinematic camera (CINE_*): each cut punches in and the framing
+        changes; a shot drifts steadily across the picture; a close-up aims at the subject. The picture always covers
+        the frame, the shake and punch included. A picture too tall or wide to frame is panned through, with only the
+        punch-in at each cut."""
+        W, H, pw, ph = self.W, self.H, self.pw, self.ph
+        n = max(0, int(t // CINE_CUT_SECONDS))
+        local = t - n * CINE_CUT_SECONDS  # seconds since this cut
+        punch = 1 + CINE_PUNCH * math.exp(-CINE_PUNCH_DECAY * local)
+        if self.mode != "cine":  # tall or wide: steadily scrolled through, its scale punched
+            s = self.fit * punch
+            along = min(1.0, max(0.0, t / self.duration))
+            if self.mode == "cine_pan_v":
+                return s, (W - pw * s) / 2, (H - ph * s) * along
+            return s, (W - pw * s) * along, (H - ph * s) / 2
+        z = CINE_ZOOMS[n % len(CINE_ZOOMS)]
+        base = self.fit * z  # the scale this framing is made at; the punch only zooms in from it
+        s = base * punch
+        hx, hy = W / (2 * pw * base), H / (2 * ph * base)  # half the frame, in picture fractions at base
+        aim = self.subject if z >= CINE_CLOSE else (0.5, 0.5)
+        ax0, ax1 = _drift(aim[0], hx, CINE_DRIFT, n % 2 == 1)
+        ay0, ay1 = _drift(aim[1], hy, CINE_DRIFT, n % 2 == 1)
+        u = local / CINE_CUT_SECONDS
+        cx, cy = ax0 + (ax1 - ax0) * u, ay0 + (ay1 - ay0) * u
+        shake = CINE_SHAKE * W / 1920 * math.exp(-CINE_SHAKE_DECAY * local)
+        tx = W / 2 - cx * pw * s + shake * math.sin(local * 91.0 + n)
+        ty = H / 2 - cy * ph * s + shake * math.cos(local * 113.0 + 2 * n)
+        return s, min(0.0, max(W - pw * s, tx)), min(0.0, max(H - ph * s, ty))
+
+    def _cut_look(self, out: np.ndarray, local: float) -> None:
+        """Just after a cut the frame softens and lifts in brightness, back to normal over CINE_FLASH_SECONDS."""
+        k = 1 - local / CINE_FLASH_SECONDS
+        if k <= 0:
+            return
+        soft = cv2.GaussianBlur(out, (0, 0), CINE_BLUR * k * self.H / 1080)
+        np.copyto(out, cv2.convertScaleAbs(soft, alpha=1.0, beta=CINE_LIFT * k))
+
     def placement(self, p: float) -> tuple[float, float, float]:
         """Where the panel is at eased progress p (0 to 1): its scale (screen pixels per panel
         pixel) and the screen position of its top-left corner."""
         W, H, pw, ph = self.W, self.H, self.pw, self.ph
+        if self.effect == "cinematic":
+            return self._cinematic(p * self.duration)
         if self.mode == "pan_v":
             s = self.s_pan
             top, bottom = 0.0, H - ph * s
@@ -827,9 +911,13 @@ class _Timeline:
     """Which segment is on screen at each frame, with crossfades between segments.
     A frame's picture depends only on its number, so any process can draw any frame."""
 
-    def __init__(self, segments, fps: int, tr: float, fade: int = 0):
-        """fade: frames to fade in from black at the start and out to black at the end (a chapter piece)."""
+    def __init__(self, segments, fps: int, tr: float, fade: int = 0, plan=None, look: str = "none"):
+        """fade: frames to fade in from black at the start and out to black at the end (a chapter piece).
+        plan: (kind, seconds) of the change into each segment (transition_plan); the default is a crossfade of tr.
+        look: a look drawn over every frame (fx.look), "none" for none."""
         self.segments, self.fps, self.tr, self.fade = segments, fps, tr, fade
+        self.plan = plan if plan is not None else [("fade", tr)] * len(segments)
+        self.look = look
         self.durations = [s.duration for s in segments]
         self.starts = list(np.concatenate([[0.0], np.cumsum(self.durations)[:-1]]))
         self.frames = int(float(sum(self.durations)) * fps)
@@ -838,7 +926,7 @@ class _Timeline:
         self.overlays = []  # plugins' pictures over every frame (Overlay)
 
     def draw(self, f: int, out: np.ndarray, spare: np.ndarray) -> np.ndarray:
-        """Frame f drawn into out; spare holds the previous segment's picture during a crossfade."""
+        """Frame f drawn into out; spare holds the previous segment's picture during a change into the next."""
         t = f / self.fps
         i = max(0, bisect.bisect_right(self.starts, t) - 1)
         while self._released < i - 1:  # free images of segments already shown
@@ -846,10 +934,16 @@ class _Timeline:
             self._released += 1
         local = t - self.starts[i]
         frame = self.segments[i].frame(local, out)
-        if i > 0 and self.tr > 0 and local < self.tr:
+        kind, span = self.plan[i]
+        if i > 0 and span > 0 and local < span:
             prev = self.segments[i - 1].frame(self.durations[i - 1] + local, spare)
-            a = _ease(local / self.tr)
-            cv2.addWeighted(prev, 1 - a, frame, a, 0, dst=frame)
+            if kind == "fade":
+                a = _ease(local / span)
+                cv2.addWeighted(prev, 1 - a, frame, a, 0, dst=frame)
+            else:
+                fx.transition(prev, frame, local / span, kind, out=frame)
+        if self.look != "none":
+            fx.look(frame, t, self.look)
         if self.fade and (f < self.fade or f >= self.frames - self.fade):
             k = min(1.0, (f + 0.5) / self.fade, (self.frames - f - 0.5) / self.fade)
             cv2.convertScaleAbs(frame, dst=frame, alpha=_ease(max(0.0, k)))
@@ -863,6 +957,28 @@ class _Timeline:
         for seg in self.segments:
             seg.release()
         self._released = 0
+
+
+MIXED_TRANSITIONS = fx.TRANSITIONS  # "mixed" takes these in turn, one change after another
+FX_TRANSITION_SECONDS = 0.3  # a ripple, whip, slice or dots change lasts at least this long
+
+
+def transition_plan(settings, count: int) -> list[tuple[str, float]]:
+    """(kind, seconds) of the change into each of count segments (none into the first). A crossfade keeps the
+    transition_seconds; the others last at least FX_TRANSITION_SECONDS."""
+    style = settings.get("transition_style", "fade")
+    tr = float(settings["transition_seconds"])
+    plan = [("fade", 0.0)]
+    for i in range(1, count):
+        kind = MIXED_TRANSITIONS[(i - 1) % len(MIXED_TRANSITIONS)] if style == "mixed" else style
+        plan.append((kind, max(tr, FX_TRANSITION_SECONDS)) if kind in fx.TRANSITIONS else ("fade", tr))
+    return plan
+
+
+def _timeline(segments, settings, fps: int, fade: int = 0) -> "_Timeline":
+    """The timeline of a video's segments, with the transitions and look the settings choose."""
+    return _Timeline(segments, fps, float(settings["transition_seconds"]), fade=fade,
+                     plan=transition_plan(settings, len(segments)), look=settings.get("scene_look", "none"))
 
 
 class _Reel:
@@ -937,7 +1053,7 @@ def render(items, out_dir: Path, settings: dict, progress=None, cancelled=None, 
         raise RuntimeError(FFMPEG_MISSING)
     W, H = frame_size(settings)
     fps = int(settings["fps"])
-    timeline = _Timeline([segment(it, settings, W, H) for it in items], fps, float(settings["transition_seconds"]))
+    timeline = _timeline([segment(it, settings, W, H) for it in items], settings, fps)
     total = float(sum(timeline.durations))
 
     # audio track + subtitles
@@ -1230,6 +1346,10 @@ def piece_signature(items, settings, encoder_args) -> str:
             settings.get("webtoon_video", "scroll"), float(settings.get("backdrop_alpha", 0.85)),
             *(["fill"] if outpaint.fills_frame(settings) else []),
             *(["sharp-bg"] if settings.get("backdrop_style") == "sharp" else [])]  # pieces made before keep their names
+    if settings.get("transition_style", "fade") not in ("", "fade"):  # (only what's not the default: pieces keep their names)
+        look += ["transition", settings["transition_style"]]
+    if settings.get("scene_look", "none") not in ("", "none"):
+        look += ["look", settings["scene_look"]]
     look += captions.signature(settings)  # (nothing when they're off: pieces made before stay the same)
     look += [[_stat(s["image"]), {k: v for k, v in s.items() if k != "image"}]
              for s in _overlay_specs(settings)]  # plugins' pictures over the frames (none: the same as before)
@@ -1262,7 +1382,7 @@ def render_piece(items, base: Path, settings, encoder_args, workers, progress=No
     W, H = frame_size(settings)
     fps = int(settings["fps"])
     tr = float(settings["transition_seconds"])
-    timeline = _Timeline([segment(it, settings, W, H) for it in items], fps, tr, fade=round(tr * 0.5 * fps))
+    timeline = _timeline([segment(it, settings, W, H) for it in items], settings, fps, fade=round(tr * 0.5 * fps))
     for seg, st in zip(timeline.segments, timeline.starts):
         seg.video_offset = st  # a backdrop video plays continuously across the chapter
     n = round(timeline.frames * SAMPLE_RATE / fps)  # the narration runs exactly as long as the frames
