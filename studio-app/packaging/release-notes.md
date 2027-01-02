@@ -9,7 +9,7 @@
 
 Copies on 0.1.x update to Lite. To move to Full Suite, install its setup over Lite once.
 
-**On Linux:** an AppImage runs on Ubuntu 22.04, Debian 12, Fedora 36 or newer (64-bit). Make it executable (`chmod +x`, or Properties → Allow executing), then start it. [Linux](https://github.com/iEatNoodlez/RecapStudio/blob/main/docs/linux.md) in the docs covers where files go, fonts, video encoding and Ubuntu 24.04's sandbox.
+**On Linux:** an AppImage runs on Ubuntu 22.04, Debian 12, Fedora 36 or newer (64-bit). Make it executable (`chmod +x`, or Properties → Allow executing), then start it. [Linux](https://github.com/shivamshukla13jun/manga-recap-studio/blob/main/studio-app/docs/linux.md) in the docs covers where files go, fonts, video encoding and Ubuntu 24.04's sandbox.
 
 ## What's new
 

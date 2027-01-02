@@ -10,8 +10,10 @@ Recap Studio is a program that runs on your own computer. This page says what it
 
 **Your phone and the server edition.** The phone page answers only phones on your own network that scanned the code in Settings → Phone. Recap Studio Server is reached over your own network, behind a login you set. Neither is reachable from the internet unless you make it so.
 
+**YouTube's search suggestions.** When a video's title is suggested or its packaging researched, the series' name and its kind of recap are looked up in YouTube's search suggestions (a Google service), as if typed into its search box: no account or key, and nothing else about you or the project.
+
 **Updates.** On start, the program asks GitHub whether a newer release exists. That request carries no information about you beyond what any download does.
 
-**Questions.** Open an issue at [github.com/iEatNoodlez/RecapStudio](https://github.com/iEatNoodlez/RecapStudio/issues).
+**Questions.** Open an issue at [github.com/shivamshukla13jun/manga-recap-studio](https://github.com/shivamshukla13jun/manga-recap-studio/issues).
 
 Last changed: 9 November 2026.

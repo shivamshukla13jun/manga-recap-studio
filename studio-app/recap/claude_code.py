@@ -58,12 +58,14 @@ MODELS = [("opus", "Opus"), ("sonnet", "Sonnet")]  # Claude Code's names for the
 NAMES = "character names"  # the "chapter" the naming agent asks for
 TITLE = "youtube title"  # and the title's
 TRANSLATION = "translation"  # and the translating agent's (a raw comic's text, chapter by chapter)
+HOOK = "opening hook"  # and the hook's (the video's spoken opening tease, hook.py)
 # the narration skill: inside the app's folder when installed or cloned from GitHub, next to it in the dev setup
 SKILL = next((d for d in (store.ROOT / ".claude" / "skills" / "recap-studio-narration",
                           store.ROOT.parent / ".claude" / "skills" / "recap-studio-narration") if d.is_dir()),
              store.ROOT / ".claude" / "skills" / "recap-studio-narration")
 NO_WINDOW = system.NO_WINDOW  # the app runs without a console: no flashing windows
 WAIT_LIMIT = 120          # longest a next_request call waits for something new, in seconds
+HELPER_WAIT = 30 * 60     # longest a helper ask (names, title, translation, hook) waits for an answer
 COL_W, SHEET_H, COLS, GAP, BAND = 380, 1500, 4, 14, 28  # picture sheets: column width, height, columns, gaps
 DRAFT_HEAD = ("The story so far isn't here yet: the chapter before this one is still being written. Read the pictures "
               "and draft your scenes now. When it's here, next_request says READY with it, and it's added here.")
@@ -1225,10 +1227,12 @@ class Run:
         (folder / "chapter.txt").write_text(ch.name, encoding="utf-8")
         return r
 
-    def _wait(self, ch: Chapter, r: Request) -> str:
+    def _wait(self, ch: Chapter, r: Request, deadline: float | None = None) -> str:
         while not r.event.wait(0.5):
             pipeline._check(self.job)
             self._watch(ch)
+            if deadline and time.time() > deadline:
+                raise AgentGone(f"its agent never answered {r.folder.name} ({HELPER_WAIT // 60} minutes waited)")
         return r.answer
 
     def ask_chapter(self, ch: Chapter, params) -> str:
@@ -1328,7 +1332,9 @@ class Run:
         r.check = check
         r.state = "open"
         self.note(ch.name, "request", f"{r.folder.name}: " + (f"{len(names)} pictures" if names else "text only"))
-        return self._wait(ch, r)
+        # a helper ask (names, title, translation, hook) is one small request: an agent that's up but never
+        # submits mustn't hold the job forever — a chapter's ask (ask_chapter) still waits as long as it needs
+        return self._wait(ch, r, deadline=time.time() + HELPER_WAIT)
 
     def _check_chapter(self, ch, r, data, n, cover) -> str | None:
         """What's wrong with a chapter's answer, as fork_bridge.py checks it: every piece in one scene, in order, a
@@ -1692,6 +1698,11 @@ def TranslateAsker(job, project) -> Asker:
     return Asker(job, project, "translation", TRANSLATION, TRANSLATE_BRIEF, translate.SCHEMA, translate.problem)
 
 
+def HookAsker(job, project) -> Asker:
+    from . import hook
+    return Asker(job, project, "hook", HOOK, HOOK_BRIEF, hook.SCHEMA, hook.problem)
+
+
 def _names_schema():
     from . import naming
     return naming.SCHEMA
@@ -1764,6 +1775,26 @@ parallel. Each sheet holds numbered pictures to choose the thumbnail from. If a 
 (for example "[media removed]"), don't answer from the text alone: stop and report PICTURES MISSING.
    Then call submit_answer with the request and your answer, a JSON object in the shape prompt.md gives. It's \
 checked at once: SAVED, or FIX with what to correct.
+3. Call next_request again until CHAPTER DONE.
+
+Follow the instructions exactly. Don't do anything else in the app.
+"""
+
+HOOK_BRIEF = """You write the opening hook of Recap Studio's narrated recap video of the comic "{series}" — the \
+spoken seconds before the story starts that keep a viewer watching. Recap Studio is the user's app that turns \
+comics into narrated recap videos. It hands you its request through its MCP tools (server "{server}"):
+
+1. Call next_request with chapter "{chapter}". It answers with one of:
+   - NEXT <request>: the request to answer. It names the files to read.
+   - FIX <request> and a problem: your answer wasn't taken. Correct it and submit again.
+   - WAITING: nothing yet; call it again.
+   - CHAPTER DONE: it's saved. Give a one-line report and stop.
+   - CHAPTER FAILED or STOPPED: stop, and report what it said.
+2. Answer the request: read prompt.md and the instructions (system.md) it names — the hook's rules and what \
+the series is about are in them, text only. First look the series up on the web (its name and its page's address \
+are in the request) so the hook is grounded in what the series is really about — its premise, the hero, the \
+genre's promise — then call submit_answer with the request and your answer, a JSON \
+object in the shape prompt.md gives. It's checked at once: SAVED, or FIX with what to correct.
 3. Call next_request again until CHAPTER DONE.
 
 Follow the instructions exactly. Don't do anything else in the app.

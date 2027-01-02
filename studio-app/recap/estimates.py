@@ -185,6 +185,13 @@ def work(step: str, project: dict, chapters: list[str] | None, missing: bool,
                 if (h.get("narration") or "").strip() and (pipeline.audio_done(h, d) or scripted) and not (
                         missing and pipeline.voice_checked(h)) and h.get("audio_source") != "recording":
                     lines += 1
+        # chapter 0's lines ride with chapter 1: its hook scenes' voices are checked with it
+        if (project["chapters"] and project["chapters"][0]["id"] in chosen
+                and s.get("hook_intro", True)):
+            for sc in pipeline.hook.scenes_of(project.get("hook")):
+                if (sc.get("text") or "").strip() and sc.get("audio") and not (
+                        missing and pipeline.voice_checked(sc)):
+                    lines += 1
         return lines, "narration line"
     if step == "enhance":  # the pictures the video shows, made before it (pipeline.run_enhance)
         style = s.get("anime_style")

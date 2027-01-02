@@ -46,9 +46,9 @@ The video settings are the project's own from then on: its **Video** stage's pan
 choices it was made with.) The encoder is the one app-wide video setting (Settings → Video).
 
 There's no advanced mode: everything is in reach where it belongs. **One step**, beside the main button, runs a
-single step (Detect panels, Read text, Translate, Characters, Write script, Voice, Render video), each with its own
+single step (Detect panels, Read text, Translate, Characters, Write script, Voice, Check the voice, Enhance pictures, Render video), each with its own
 estimate; ticking chapters in the table makes the main button and One step work on just those (the box in the
-table's head ticks all or none); a chapter's row shows its reorder and voice-over buttons when you hover it; the
+table's head ticks all or none; Shift+click ticks every chapter from the last one you ticked to it); a chapter's row shows its reorder and voice-over buttons when you hover it; the
 finer settings sit under **Details** or **More settings** in each panel and in Settings; and long help text shows
 two lines and **More**: click it for the rest (**Less** folds it again).
 
@@ -83,6 +83,10 @@ Panel detection cuts webtoon strips finely, at every gap between panels, includi
 </p>
 
 <p align="center"><sub>The Script and voice stage, with Episode 1 of <i>Give My Regards to Black Jack</i> by Shuho Sato, who lets anyone use the series freely (see the README's <a href="../README.md#license-and-credits">credits</a>).</sub></p>
+
+**Chapter 0 — the opening hook** — is listed first, ahead of Chapter 1's scenes (its row also heads the chapters table: **Open** brings you here). It's the video's spoken opening, drafted by the script writer as a few scenes like a chapter's own, each kept on the project with its own line, voice and panels. A scene's card has the same controls as a chapter scene's: its **Narration** line to edit, its voice to play or **Make the voice for this scene**, and the panels it plays over — **Choose the panels…** picks them in order, else it takes its share of Chapter 1's own scenes so the hook leads straight into them. **New scene**, ↑, ↓ and **Delete scene** shape the list; **Rewrite the hook** has the writer draft all the scenes again (your picked panels are kept), and **In the video** turns the hook off entirely — the video then starts at Chapter 1's title card. Check the voice listens to the hook's lines along with Chapter 1's.
+
+**A piece the wrong way up** — a page scanned sideways or upside down keeps that turn in every piece cut from it, and it shows in the video. The scene list's **Turned pieces** chip scans the pictures: each one's own lettering votes on the quarter-turn it needs (a page's verdict carries to its pieces, so a piece already turned right by hand isn't flagged again), then the list filters to their scenes, each flagged piece tagged with the turn it needs — **⟳ 180°** and the like turn that one piece, and **Turn them upright** turns them all at once. Any piece can also be turned by hand: hover its picture for the **⟳ ⟲** buttons, or open it for the lightbox's **Turn** buttons — the picture turns in place so you see it before the file is saved; black boxes, text boxes and a drawn part all turn with it. (A chapter whose video scrolls down the whole strip doesn't show a piece's own picture — turn its page before Detect panels instead.)
 
 ## Settings
 

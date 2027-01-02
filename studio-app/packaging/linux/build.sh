@@ -8,7 +8,7 @@
 #   packaging/linux/build.sh 1.0.0 lite
 #   packaging/linux/build.sh 1.0.0 full                         # its plugins from GitHub (packaging/plugins.json)
 #   packaging/linux/build.sh 1.0.0 full --plugins-from ../Plugins   # or from a checkout of the list
-#   packaging/linux/build.sh 1.0.0 full --server                # the server (RecapStudio-Cloud's), with no window:
+#   packaging/linux/build.sh 1.0.0 full --server                # the server, with no window:
 #                                                                 Recap-Studio-Server-Full-<version>-<arch>.AppImage
 #
 # One file that runs on most distributions: the AppImage carries its own Python (python-build-standalone, as Windows'
@@ -129,7 +129,7 @@ find "$APPDIR/recap" "$APPDIR/.claude" -name __pycache__ -prune -exec rm -rf {} 
 printf '%s\n' "$VERSION" > "$APPDIR/VERSION"
 printf '%s\n' "$EDITION" > "$APPDIR/EDITION"
 : > "$APPDIR/INSTALLED"  # (recap/paths.py: its own folder is read-only, so data goes in the XDG folders)
-[ -n "$SERVER" ] && : > "$APPDIR/SERVER"  # (recap/__main__.py: it starts as a server; it updates from RecapStudio-Cloud)
+[ -n "$SERVER" ] && : > "$APPDIR/SERVER"  # (recap/__main__.py: it starts as a server)
 
 if [ "$EDITION" = full ]; then
   echo "== Full Suite's plugins"

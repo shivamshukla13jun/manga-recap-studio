@@ -10,6 +10,10 @@ Settings → **Voice** picks who reads the narration (**Play a sample** tries th
 
 With an online voice, problems pause the Voice job instead of failing it: a missing or rejected key, no characters left, a voice it doesn't have, or the service not answering after a few tries. Fix it in Settings (or edit the line), then Resume. Speed applies to all of them. Changing the voice doesn't redo lines already voiced: run Voice with Redo for that (**One step ▾ → Voice → Redo all**), or **Make the voice again** in one open scene at Script and voice.
 
+## Checking the voice
+
+**Check the voice** (a step after Voice — in Make the recap's step list, and on its own under One step ▾) listens to every generated line against its script: sound past the line's ends is cut, a line that doesn't match is made again (up to the retry count in Settings), the best take is kept, and one still off is marked **⚠** on its scene to listen to yourself. Lines already checked as they are now are skipped; Redo listens to all of them again. A trimmed or re-voiced line changes its chapter, so the next render draws it again. Your own recordings are left alone. Chapter 0's hook scenes — their lines live on the hook, not a panel — are listened to whenever chapter 1 is in the check's scope (the whole project, or chapter 1 ticked).
+
 ## Your own voice-over
 
 Each chapter's **🎙** button (hover its row in the Chapters stage's list; it stays once there's a recording), or **Record it yourself** in an open scene at Script and voice, takes your own recording of the chapter instead of a generated voice. It shows the chapter's script to read (with **Copy**); record yourself reading it in order, as one file (WAV, MP3, M4A, FLAC, OGG and others), and upload it. Speech recognition on this computer, Vosk with its small English model (Apache 2.0; a 41 MB download into `data\addons\vosk`, offered the first time, checksum-checked and unpacked), writes down what was said with each word's time. Those words are lined up with the script's, so each line gets its part of the recording (with a little room at each end), and the clips are used in the video and the export.

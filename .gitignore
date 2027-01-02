@@ -12,7 +12,7 @@ __pycache__/
 .tmp-refframes
 # python environments, wherever they get created
 .venv/
-
+nul
 # model weights and other big binaries — re-downloaded on install, never committed
 *.onnx
 *.bin

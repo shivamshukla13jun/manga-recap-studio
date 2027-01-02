@@ -17,8 +17,8 @@ import cv2
 import numpy as np
 import soundfile as sf
 
-from . import (anime, bubbles, captions, chapterfiles, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, grouping, magi,
-               music, naming, ocr, outpaint, plugins, sources, tall, trailer,
+from . import (anime, bubbles, captions, chapterfiles, charscan, claude, cloud, cover, credits, editors, estimates, focus, framing, gpu, grouping, hook, magi,
+               music, naming, ocr, outpaint, plugins, sources, tall,
                online_voices, panels, scenes, package, script, store, textless, translate, trim, tts, typeset,
                video, voicecheck, voiceover, wording, youtube)
 
@@ -42,13 +42,13 @@ STEP_LABELS = {
     "names": "Suggesting names",
     "boxes": "Finding what to cover",
     "download": "Getting chapters",
-    "trailer": "Series trailer",
     "seo": "Researching the packaging",
     "shorts": "Making the Shorts",
+    "hook": "Writing the opening hook",
 }
 # run on their own, never part of Run all
 EXTRA_STEPS = ["scan", "editors", "voiceover", "package", "credits", "names", "boxes", "download",
-               "trailer", "seo", "shorts"]
+               "seo", "shorts", "hook"]
 
 jobs: dict[str, dict] = {}
 _queue: "queue.Queue[str]" = queue.Queue()
@@ -1523,12 +1523,30 @@ def run_voicecheck(job):
     targets = [x for x in _line_panels(job, p)
                if (x.get("narration") or "").strip() and audio_done(x, d) and not from_recording(x, d)]
     only = set(job["only"] or [])
+    # chapter 0's lines: the hook scenes' voices live on the hook record, not a panel — a check that
+    # covers chapter 1 (they play inside its piece) listens to them too, and their verdicts land on
+    # the record's scenes; picking one scene's line (only) never pulls them in
+    hook_lines = []
+    if not only and p["chapters"] and s.get("hook_intro", True) and (
+            p["chapters"][0]["id"] in {c["id"] for c in _chapters(job, p)}):
+        hook_lines = [(i, sc) for i, sc in enumerate(hook.scenes_of(p.get("hook")))
+                      if (sc.get("text") or "").strip() and sc.get("audio")
+                      and (d / "audio" / sc["audio"]).exists()]
     if job["mode"] != "redo":
         targets = [x for x in targets if x["id"] in only or not voice_checked(x)]
-    if not targets:
+        hook_lines = [(i, sc) for i, sc in hook_lines
+                      if not sc.get("voice_check") or not voice_checked(sc)]
+    total = len(targets) + len(hook_lines)
+    if not total:
         return _nothing_to_do(job, "every voiced line has been checked")
+    # the queue: a panel's line, or a hook scene's — (the spoken text, its file, its rev, where the
+    # verdict lands); the hook's are keyed ("hook", the scene's index) for save()
+    queue = [(x["narration"].strip(), d / "audio" / x["audio"], x.get("audio_rev"), ("panel", x["id"]))
+             for x in targets] + [
+             (script.colloquial(hook.spoken(sc["text"]), s), d / "audio" / sc["audio"],
+              sc.get("audio_rev"), ("hook", i)) for i, sc in hook_lines]
     note = ""
-    if any(voicecheck.language(x["narration"], s) == "hi" for x in targets) and not _get_hindi(job):
+    if any(voicecheck.language(t, s) == "hi" for t, _, _, _ in queue) and not _get_hindi(job):
         note = " (the Hindi speech recognizer couldn't be downloaded: only the silence at the ends was checked)"
     timed = [x for x in p["panels"] if x.get("duration") and (x.get("narration") or "").strip()]
     pace = float(np.median([x["duration"] / max(1, len(re.sub(r"\s+", "", x["narration"]))) for x in timed])
@@ -1544,19 +1562,23 @@ def run_voicecheck(job):
         results.clear()
 
         def apply(proj):
+            h = proj.get("hook")
+            if isinstance(h, dict) and isinstance(h.get("scenes"), list):
+                hs = hook.scenes_of(h)
+                for i in (k for kind, k in done if kind == "hook"):
+                    if i < len(hs):
+                        hs[i].update(done[("hook", i)])
             for panel in proj["panels"]:
-                if panel["id"] in done:
-                    panel.update(done[panel["id"]])
+                if ("panel", panel["id"]) in done:
+                    panel.update(done[("panel", panel["id"])])
         store.update(pid, apply)
 
     try:
-        for i, panel in enumerate(targets, 1):
+        for i, (text, path, rev, key) in enumerate(queue, 1):
             _check(job)
-            job["progress"] = (i - 1) / len(targets)
-            job["message"] = (f"Checking the voice: line {i}/{len(targets)}"
+            job["progress"] = (i - 1) / total
+            job["message"] = (f"Checking the voice: line {i}/{total}"
                               f" · {counts['cut']} trimmed, {counts['again']} made again")
-            text = panel["narration"].strip()
-            path = d / "audio" / panel["audio"]
             samples, rate = sf.read(path, dtype="float32")
             if samples.ndim > 1:
                 samples = samples.mean(axis=1)
@@ -1564,7 +1586,7 @@ def run_voicecheck(job):
             best, best_rate, best_check, takes, changed = samples, rate, got, 1, False
             while not best_check["ok"] and takes <= tries:
                 _check(job)
-                job["message"] = (f"Checking the voice: line {i}/{len(targets)} didn't match "
+                job["message"] = (f"Checking the voice: line {i}/{total} didn't match "
                                   f"({best_check['why']}): making it again, take {takes + 1}")
                 try:
                     take = tts.speak(text, s)
@@ -1581,7 +1603,6 @@ def run_voicecheck(job):
                 counts["cut"] += 1
             counts["again"] += takes > 1
             counts["flagged"] += not best_check["ok"]
-            rev = panel.get("audio_rev")
             fields = {}
             if changed:
                 sf.write(path, best, best_rate)
@@ -1589,12 +1610,12 @@ def run_voicecheck(job):
                 fields = {"duration": len(best) / best_rate, "audio_rev": rev}
             fields["voice_check"] = {"rev": rev, "ok": best_check["ok"], "why": best_check["why"],
                                      "match": best_check["match"], "takes": takes}
-            results[panel["id"]] = fields
+            results[key] = fields
             if len(results) >= 10:
                 save()
     finally:  # (also on Cancel: the lines already checked are kept)
         save()
-    job["note"] = (f"Voice check: {len(targets)} line{'s' if len(targets) != 1 else ''} checked, "
+    job["note"] = (f"Voice check: {total} line{'s' if total != 1 else ''} checked, "
                    f"{counts['cut']} trimmed, {counts['again']} made again"
                    + (f", {counts['flagged']} still need a listen (marked on their scenes)" if counts["flagged"] else "")
                    + note + (f". Lines couldn't be made again: {problem[0]}" if problem else ""))
@@ -2376,6 +2397,224 @@ def _preview_scope(p, chapters, seconds):
     return keep, heads
 
 
+def _hook_picks(p, n=8):
+    """The hook scenes' picture pool: an old record's picked panels (hook.panels, in your order) when one
+    is still around, else chapter 1's own scenes in the order its video shows them — so chapter 0's
+    pictures lead straight into chapter 1's. Later chapters' stand-out scenes fill in only when chapter 1
+    gives nothing. Each scene's own picks are honoured in _scene_picks, not here."""
+    by_id = {x["id"]: x for x in p["panels"]}
+    mine = [by_id[i] for i in (p.get("hook") or {}).get("panels") or []
+            if i in by_id and by_id[i].get("enabled", True)]
+    if mine:
+        return mine
+    first = p["chapters"][0]["id"] if p["chapters"] else None
+    pieces = [x for x in p["panels"] if x["chapter"] == first]
+    out = [next((x for x in g if x.get("enabled", True)), None) for g in scenes.all_groups(pieces)]
+    out = [x for x in out if x][:n]
+    if out:
+        return out
+    picks, seen = [], set()
+    for c in p["chapters"][:5]:
+        groups = [g for g in scenes.groups([x for x in p["panels"] if x["chapter"] == c["id"]])
+                  if g[0].get("enabled", True)]
+        if not groups:
+            continue
+        picks += [g[0] for g in groups if _scene_impact(g)][:1] + [groups[len(groups) // 2][0]]
+        if len(picks) >= n:
+            break
+    for x in picks:
+        if x["id"] not in seen:
+            seen.add(x["id"])
+            out.append(x)
+    return out[:n]
+
+
+def _hook_scenes(p) -> list[dict]:
+    """The hook's scenes, migrating an older single-text record in place (its panels and voice move onto
+    the scene) so edits and voice files have a stable home. Stored only when the shape changes."""
+    rec = p.get("hook") or {}
+    if isinstance(rec.get("scenes"), list):
+        return rec["scenes"]
+    scenes = hook.scenes_of(rec)
+    if scenes and rec.get("audio"):  # the single voice file belongs to the single line
+        scenes[0].update(audio=rec["audio"], duration=rec.get("duration"), audio_rev=rec.get("audio_rev"))
+    rec = {k: v for k, v in rec.items() if k in ("lang", "by", "created")}
+    rec.update(scenes=scenes, v=4)
+    store.update(p["id"], lambda q: q.update(hook=rec))
+    p["hook"] = rec
+    return scenes
+
+
+def _hook_write(job, p) -> list[dict] | None:
+    """The hook's scenes written by the writer now (an agent ask, or naming._ask), kept on the project —
+    each scene's picked panels survive the rewrite. None when it couldn't be written: noted; the video
+    renders without it either way."""
+    s = p["settings"]
+    job["message"] = f"Writing the opening hook with {naming.writer_label(s)}"
+    _check(job)
+    ask, lines = None, []
+    try:
+        ask = _agent_ask(job, p, "hook")  # an agent writer answers through its agents, like the title's
+        lines = hook.suggest(p, ask=ask) if ask else hook.suggest(p)
+    except Cancelled:
+        raise
+    except Exception as e:
+        _add_note(job, f"The opening hook couldn't be written: {e}")
+    finally:
+        if ask:
+            ask.close(ok=bool(lines))
+    if not lines:
+        return None
+    old = hook.scenes_of(p.get("hook"))
+    lang = (s.get("narration_language") or "").strip()
+    scenes = [{"text": t, "panels": list((old[i] if i < len(old) else {}).get("panels") or [])}
+              for i, t in enumerate(lines)]
+    rec = {"scenes": scenes, "lang": lang, "by": naming.writer_label(s), "v": 4, "created": time.time()}
+    store.update(p["id"], lambda q: q.update(hook=rec))
+    p["hook"] = rec
+    return scenes
+
+
+def _hook_voice(job, p, d, s, i, sc, force=False):
+    """Hook scene i's voice file (hook.voice), kept on the scene so the card can play it — None when it
+    couldn't be voiced: noted, never raised. The record's scenes must be migrated already (_hook_scenes)."""
+    # voicing takes minutes on some voices — say so, or the job looks stuck after the writing is done
+    job["message"] = "Voicing the opening hook (this can take a few minutes)"
+    _check(job)
+    try:
+        path = hook.voice(d / "audio", s, script.colloquial(sc.get("text") or "", s), force=force)
+    except Cancelled:
+        raise
+    except Exception as e:
+        _add_note(job, f"The opening hook couldn't be voiced: {e}")
+        return None
+    if path:
+        secs, rev = round(sf.info(str(path)).duration, 3), time.time()
+        sc.update(audio=path.name, duration=secs, audio_rev=rev)
+
+        def record(q):
+            hs = hook.scenes_of(q.get("hook"))
+            if q.get("hook") is not None and isinstance(q["hook"].get("scenes"), list) and i < len(hs):
+                hs[i].update(audio=path.name, duration=secs, audio_rev=rev)
+        store.update(p["id"], record)
+    return path
+
+
+def _scene_picks(p, sc, pool, i, n):
+    """A hook scene's panels: its own picks (set on the card), else its share of the automatic pool —
+    contiguous chunks, so the scenes move through chapter 1's moments in order."""
+    by_id = {x["id"]: x for x in p["panels"]}
+    mine = [by_id[j] for j in sc.get("panels") or [] if j in by_id and by_id[j].get("enabled", True)]
+    if mine:
+        return mine
+    a, b = i * len(pool) // max(1, n), (i + 1) * len(pool) // max(1, n)
+    return pool[a:b] or pool[i:i + 1]
+
+
+def _video_hook(job, p, d, voice=True) -> list[dict] | None:
+    """The video's opening scenes (hook.py): the series' concept on screen, one item per hook scene —
+    each line voiced and played over its panels, joined into chapter 1's piece ahead of its title card.
+    The lines are written once and kept on the project (again when the narration's language changes);
+    voice files are kept by hash. None when the hook is off, a silent test render has none written yet,
+    or it couldn't be made — the video renders without it either way."""
+    s = p["settings"]
+    if not s.get("hook_intro", True):
+        return None
+    rec = p.get("hook") or {}
+    lang = (s.get("narration_language") or "").strip()
+    scenes = hook.scenes_of(rec)
+    if not (scenes and rec.get("lang") == lang and rec.get("v") in (3, 4)):
+        if not voice:  # a silent test render doesn't write it
+            return None
+        scenes = _hook_write(job, p)
+        if not scenes:
+            return None
+    else:
+        scenes = _hook_scenes(p)  # an old-shape record's text becomes its first scene here
+    pool = _hook_picks(p)
+    # only scenes with a line render — they split the pool among themselves, but the voice records by
+    # the scene's own index in the stored list
+    todo = [(i, sc) for i, sc in enumerate(scenes) if (sc.get("text") or "").strip()]
+    n = len(todo)
+    items = []
+    for j, (i, sc) in enumerate(todo):
+        picks = _scene_picks(p, sc, pool, j, n)
+        if not picks:
+            continue
+        audio = _hook_voice(job, p, d, s, i, sc) if voice else None
+        item = {"type": "scene",
+                "images": [d / "panels" / x["file"] for x in picks],
+                "image_src": [x["file"] for x in picks],
+                "bubbled": [bool(x.get("bubbles")) for x in picks],
+                # a recap open is a fast edit — the cinematic camera, unless the project forces another look
+                "effect": s.get("panel_effect", "auto") if s.get("panel_effect", "auto") not in ("auto",) else "cinematic",
+                "audio": audio, "narration": script.colloquial(hook.spoken(sc["text"]), s),
+                **({"covers": [cover.boxes(x) for x in picks]} if s.get("youtube_safe") else {})}
+
+        def preparing(what, done, total):  # the hook's pictures as the video shows them
+            job["message"] = f"Rendering video: {what}, the opening hook ({done}/{total})"
+            _check(job)
+        items.append(_prepared(p, d, [item], preparing, picks)[0])
+    if not items:
+        _add_note(job, "The opening hook didn't render: the first chapters have no enabled scenes to show.")
+        return None
+    return items
+
+
+def run_hook(job):
+    """One step ▾ → the opening hook's step, and the scene card's buttons: "redo" writes the hook's
+    scenes again and voices them; "missing" writes only when none is kept, and voices what isn't;
+    options.voice voices kept lines — a scene index for that scene ("Make the voice again"), or true
+    for every unvoiced one."""
+    pid = job["project"]
+    voice_opt = (job.get("options") or {}).get("voice")
+    voice_only = isinstance(voice_opt, int)  # true is an int too
+    p = store.load(pid)
+    d, s = store.project_dir(pid), p["settings"]
+    rec = p.get("hook") or {}
+    lang = (s.get("narration_language") or "").strip()
+    usable = hook.scenes_of(rec) and rec.get("lang") == lang and rec.get("v") in (3, 4)
+
+    if voice_only:
+        scenes = _hook_scenes(p)
+        single = not isinstance(voice_opt, bool)
+        if not usable:
+            _add_note(job, "The opening hook isn't written yet — nothing to voice.")
+            return
+        if single and not 0 <= voice_opt < len(scenes):
+            _add_note(job, f"The opening hook has no scene {voice_opt + 1} to voice.")
+            return
+        todo = [(voice_opt, scenes[voice_opt])] if single else list(enumerate(scenes))
+        made = [i for i, sc in todo if _hook_voice(job, p, d, s, i, sc, force=bool(sc.get("audio")))]
+        note = (f"The opening hook's scene {voice_opt + 1} is voiced" if single and made
+                else "The opening hook is voiced" if made
+                else "The opening hook's voice couldn't be made (it retries at render)")
+    else:
+        wrote = False
+        if job["mode"] == "redo" or not usable:
+            if not youtube.candidates(p):
+                raise RuntimeError("There's nothing narrated to write a hook from: write the script first.")
+            scenes = _hook_write(job, p)
+            if not scenes:
+                return
+            wrote = True
+        else:
+            scenes = _hook_scenes(p)
+        unvoiced = [i for i, sc in enumerate(scenes)
+                    if not sc.get("audio") or not (d / "audio" / sc["audio"]).exists()]
+        for i in unvoiced:
+            _hook_voice(job, p, d, s, i, scenes[i])
+        if not wrote and not unvoiced:
+            note = "The opening hook is already written and voiced"
+        else:
+            left = [i for i in unvoiced if not scenes[i].get("audio")]
+            note = ("The opening hook is written" if wrote else "The opening hook is voiced") \
+                + (f" — {len(left)} scene(s) unvoiced (the voice failed; it retries at render)" if left else "")
+    if not s.get("hook_intro", True):
+        note += " — it's off in Video settings, so the video won't use it until ticked"
+    _add_note(job, note + ".")
+
+
 def run_video(job):
     """Render chapter by chapter (reusing chapters already made, see video.render_chapters), then
     join them into one video or several parts. A "preview" job (the Video stage's Test render) is a
@@ -2408,10 +2647,17 @@ def run_video(job):
     made = _voice_intros(job, p, d) if not preview or prev_audio else 0
     if unvoiced or made:
         p = store.load(pid)  # the lines' new audio files are saved on them
+    opening = _video_hook(job, p, d, voice=not preview or prev_audio)
     plan, not_scrolling = _video_plan(job, p, d, chapters, doing)
+    if opening and plan[0]["id"] == p["chapters"][0]["id"]:
+        # chapter 1's own opening scenes: the hook's lines, then the title card, then scene 1 — one
+        # stretch of video, no chapter break (a render of later chapters doesn't start at 0, no hook)
+        plan[0]["items"][:0] = opening
+        plan[0]["weight"] += sum(sf.info(str(it["audio"])).duration for it in opening if it.get("audio")) or 30.0
     if preview:
         if keep:  # the first ~seconds of scenes only (a chapter past the budget drops out, card and all)
             for ch in plan:
+                # the hook rides inside chapter 1's items — it counts toward the capped preview's budget
                 n, capped = keep.get(ch["id"], 0), []
                 for it in ch["items"]:
                     if it.get("type") == "intro":
@@ -2471,6 +2717,12 @@ def run_video(job):
                        "chapters": f"output/{o['chapters'].name}", "seconds": round(o["seconds"], 1),
                        "first": o["first"], "last": o["last"]} for o in outs]}
     store.update(pid, apply)
+    try:  # the thumbnail says which chapters the video covers: drawn again when it was others
+        drawn = youtube.refresh_badges(store.load(pid))
+        if drawn:
+            store.update(pid, lambda q: youtube.keep_drawn(q["youtube"], drawn))
+    except (OSError, RuntimeError) as e:
+        _add_note(job, f"The thumbnail's chapters couldn't be updated: {e}")
     shorts = []
     if s.get("shorts"):  # (the video is saved by now: stopping here, or a problem, doesn't lose it)
         started, held = time.time(), job.get("paused_for", 0.0)
@@ -2845,8 +3097,9 @@ def run_title(job):
     drawn = youtube.draw(p, [byid[i] for i in found["pictures"]], found["marks"], found["text"])
 
     def keep(q):
-        q["youtube"] = {k: v for k, v in found.items() if k != "seo"} | {"file": drawn["file"],
-                                                                       "created": time.time()}
+        old = q.get("youtube") or {}  # (your own picture, and which one is used, outlast a new suggestion)
+        q["youtube"] = youtube.keep_drawn({k: v for k, v in found.items() if k != "seo"}
+                                          | {k: old[k] for k in ("custom", "use") if old.get(k)}, drawn)
         if found.get("seo"):
             q["seo"] = {**found["seo"], "created": time.time()}
     store.update(pid, keep)
@@ -2857,7 +3110,9 @@ def run_title(job):
         except Exception as e:  # the title and drawn thumbnail stand: only noted, even when suggested alone
             traceback.print_exc()
             return _add_note(job, f"The thumbnail wasn't redrawn with AI ({e})")
-        store.update(pid, lambda q: q["youtube"].update(ai=ai))
+        store.update(pid, lambda q: youtube.settle(q["youtube"], ai=ai))
+    if (found.get("seo") or {}).get("review_problem"):
+        _add_note(job, f"The draft wasn't looked over a second time ({found['seo']['review_problem']})")
 
 
 def _agent_ask(job, p, kind):
@@ -2869,92 +3124,26 @@ def _agent_ask(job, p, kind):
     if not claude_code.agent_writer({**s, "llm_provider": naming._provider(s, "seo" if kind == "title" else "helper")}):
         return None
     return {"names": claude_code.NameAsker, "title": claude_code.TitleAsker,
-            "translate": claude_code.TranslateAsker}[kind](job, p)
+            "translate": claude_code.TranslateAsker, "hook": claude_code.HookAsker}[kind](job, p)
 
 
 def _suggest_title(job, p) -> dict:
-    job["message"] = f"Suggesting the title and packaging with {naming.writer_label(p['settings'], 'seo')}"
+    label = naming.writer_label(p["settings"], "seo")
+    job["message"] = f"Researching the title and packaging with {label}"
+
+    def between():
+        _check(job)
+        job.update(progress=0.5, message=f"{label} is editing its own draft of the packaging")
     ask = _agent_ask(job, p, "title")
     if not ask:
-        return youtube.suggest(p)
+        return youtube.suggest(p, between=between)
     try:
-        found = youtube.suggest(p, ask=ask)
+        found = youtube.suggest(p, ask=ask, between=between)
     except BaseException:
         ask.close(ok=False)
         raise
     ask.close(ok=True)
     return found
-
-
-def run_trailer(job):
-    """Publish → Series trailer: the writer drafts spoiler-free trailer scripts, or the chosen one is
-    rendered — the card (its hook spoken), the beats' pictures shown in turn with their lines voiced,
-    music under it (trailer.py). Which one a job does is its options' trailer_variant."""
-    pid = job["project"]
-    p = store.load(pid)
-    variant = (job.get("options") or {}).get("trailer_variant")
-    if variant is None:
-        job["message"] = f"Writing trailer scripts with {naming.writer_label(p['settings'])}"
-        found = trailer.suggest(p)
-        def keep(q):
-            rec = q.setdefault("trailer", {})
-            rec.update(variants=found, by=naming.writer_label(p["settings"]), created=time.time())
-        store.update(pid, keep)
-        job["note"] = f"{len(found)} trailer scripts — pick one at Publish → Series trailer"
-        return
-    rec = p.get("trailer") or {}
-    variants = rec.get("variants") or []
-    if not isinstance(variant, int) or not 0 <= variant < len(variants):
-        raise RuntimeError("That trailer script isn't there any more — write the scripts again.")
-    v = variants[variant]
-    d, s = store.project_dir(pid), p["settings"]
-    byid = {x["id"]: x for x in p["panels"]}
-    folder = d / "trailer"
-    folder.mkdir(exist_ok=True)
-    hook = (v.get("hook") or "").strip()
-    chapters = _chapters(job, p)
-    intro = {"type": "intro", "title": p["name"], "subtitle": hook or "Trailer",
-             "images": _best_moments(p, d, chapters[0]["id"]) if chapters else []}
-    audio = trailer.voice(folder, s, script.colloquial(hook, s))
-    if audio:  # the hook is said over the card too
-        intro["audio"], intro["narration"] = audio, script.colloquial(trailer.spoken(hook), s)
-    lines = [l for l in v.get("lines") or []
-             if (l.get("narration") or "").strip() and l.get("panel") in byid]
-    items, used = [intro], []
-    for k, l in enumerate(lines):
-        job["message"] = f"Voicing the trailer's lines ({k + 1}/{len(lines)})"
-        _check(job)
-        x = byid[l["panel"]]
-        used.append(x)
-        items.append({"type": "scene", "images": [d / "panels" / x["file"]], "image_src": [x["file"]],
-                      "bubbled": [bool(x.get("bubbles"))],
-                      "narration": script.colloquial(trailer.spoken(l["narration"]), s),
-                      "audio": trailer.voice(folder, s, script.colloquial(l["narration"], s))})
-    if len(items) < 2:
-        raise RuntimeError("The trailer script has no usable lines or pictures — write the scripts again.")
-
-    def prepare(what, done, total):  # the pictures as the video shows them (English, cleaned, painted)
-        job["message"] = f"Rendering the trailer: {what} ({done}/{total})"
-        _check(job)
-    items = _prepared(p, d, items, prepare, used)
-    plan = [{"id": "trailer", "name": "Trailer", "items": items, "weight": 60.0}]
-
-    def prog(f):
-        job["progress"] = f
-        job["message"] = f"Rendering the trailer: {int(f * 100)}%"
-    tracks = music.tracks(p) if s.get("background_music") else []
-    bed = (lambda seconds: (music.playlist(p, seconds, d / "render" / "music"),
-                            float(s.get("music_volume", 0.25)))) if tracks else None
-    result = video.render_chapters(plan, lambda seconds: [(trailer.stem(p), [0])], d / "output",
-                                   d / "render" / "trailer", s, prog,
-                                   cancelled=lambda: job["cancel"], between=lambda: _check(job),
-                                   music=bed, fresh=job["mode"] == "redo")
-    out = result["parts"][0]
-    def keep(q):
-        q.setdefault("trailer", {})["video"] = {"video": f"output/{out['video'].name}", "variant": variant,
-                                              "seconds": round(out["seconds"], 1), "time": time.time()}
-    store.update(pid, keep)
-    job["note"] = f"Trailer saved as {out['video'].name} — it's at Publish → Series trailer"
 
 
 def _make_shorts(job, p, d) -> list[Path]:
@@ -3024,4 +3213,4 @@ RUNNERS = {"panels": run_panels, "ocr": run_ocr, "translate": run_translate, "ch
            "title": run_title, "audio": run_audio, "voicecheck": run_voicecheck, "enhance": run_enhance, "video": run_video,
            "scan": run_scan, "editors": run_editors, "voiceover": run_voiceover, "package": run_package,
            "credits": run_credits, "names": run_names, "boxes": run_boxes, "download": run_download,
-           "trailer": run_trailer, "seo": run_seo, "shorts": run_shorts}
+           "seo": run_seo, "shorts": run_shorts, "hook": run_hook}

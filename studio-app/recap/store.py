@@ -42,6 +42,13 @@ DEFAULT_SETTINGS = {
     # and after it, a YouTube title and thumbnail (youtube.py), then the thumbnail redrawn by an image model
     "suggest_title": True,
     "redraw_thumbnail": False,
+    # the whole story sent, and a second request that edits the first's draft (youtube.suggest)
+    "deep_research": True,
+    # the thumbnail's corners: the chapters the video covers, and a few words of the user's own (youtube.badges)
+    "thumb_chapters": True,
+    "thumb_note": "",
+    # the video's chapter timestamps in its YouTube description
+    "youtube_chapters": False,
     # stages unticked in the project's Chapters panel that Make the recap skips (One step still runs them)
     "skip_steps": [],
     # script
@@ -130,6 +137,9 @@ DEFAULT_SETTINGS = {
     "transition_seconds": 0.4,
     # each chapter's video opens with a title card (the series' and the chapter's names, video.IntroSegment)
     "intro_card": True,
+    # the video opens with a spoken hook first: a few seconds' tease of the series, written once by the
+    # writer in the narration's language (pipeline._video_hook, hook.py)
+    "hook_intro": True,
     # a move put on every scene's shot (Clip.placement): "auto" punches where a hit or loud beat is heard,
     # "none" leaves all still, or one of "impact", "zoom", "shake", "flash", "cinematic" (a camera that cuts
     # every 1.6 s, see video.CINE_*) on every scene
@@ -238,7 +248,7 @@ GLOBAL_KEYS = {
 VIDEO_KEYS = (
     "orientation", "resolution", "fps", "video_style", "motion", "motion_focus", "remove_text", "trim_margins",
     "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop", "min_panel_seconds",
-    "webtoon_video", "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done",
+    "webtoon_video", "backdrop_style", "backdrop_alpha", "intro_card", "hook_intro", "panel_effect", "video_done",
     "pad_seconds", "transition_seconds", "transition_style", "scene_look",
     "video_split", "video_split_chapters", "video_split_hours", "editor_export",
     "editor_transition", "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font",

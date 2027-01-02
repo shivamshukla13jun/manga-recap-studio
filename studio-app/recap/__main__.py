@@ -3,7 +3,7 @@
     python -m recap              # desktop window
     python -m recap --browser    # open in your default browser instead
     python -m recap --no-window  # just the server (for testing; Claude Code's MCP still finds it)
-    python -m recap --server     # a server on the network, behind a login (auth.py; RecapStudio-Cloud ships it)
+    python -m recap --server     # a server on the network, behind a login (auth.py)
         --host 0.0.0.0 --port 8780   where it listens (else Settings → Server's, else these)
         --allow-plugins              source plugins and plugin lists may be added from the browser
     python -m recap --reset-login    forget the server's login: the next visit sets it up again, with a new code

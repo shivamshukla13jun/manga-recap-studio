@@ -5,7 +5,7 @@
 <h1 align="center">Manga Recap Studio</h1>
 
 <p align="center">
-  A fork of <a href="https://github.com/iEatNoodlez/RecapStudio">Recap Studio</a> with a checked voice, finer control over pieces, backdrops and characters, and fixes for scenes whose first pieces are left out.
+  A checked voice, finer control over pieces, backdrops and characters, and fixes for scenes whose first pieces are left out.
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 <p align="center">
   <a href="https://github.com/shivamshukla13jun/manga-recap-studio/releases/latest"><b>Download</b></a> ·
   <a href="#make-a-recap">Make a recap</a> ·
-  <a href="#whats-new-in-this-fork">What's new</a> ·
+  <a href="#whats-new">What's new</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#costs-and-privacy">Costs and privacy</a> ·
   <a href="studio-app/docs/README.md">Documentation</a>
@@ -36,9 +36,9 @@
 
 Add the chapters, press **Make the recap**, and Manga Recap Studio cuts the pages into panels, reads the text, works out who's who, writes the narration, voices it and renders the video, with subtitles, YouTube chapters and a suggested title and thumbnail. No account, credits or watermark.
 
-## What's new in this fork
+## What's new
 
-- **Check the voice**: a pipeline step after Voice that listens to every voiced line with a speech recognizer (English and Hindi models), cuts sound that isn't in the script (leftover mumbling, long trailing silence), makes the line again when it doesn't match, marks takes that still need a listen, and re-renders the chapter when anything changed. Recordings you made are never touched.
+- **Check the voice**: a pipeline step after Voice that listens to every voiced line with a speech recognizer (English and Hindi models), cuts sound that isn't in the script (leftover mumbling, long trailing silence), makes the line again when it doesn't match, marks takes that still need a listen, and re-renders the chapter when anything changed. Recordings you made are never touched; chapter 0's hook scenes are listened to along with chapter 1's lines.
 - **Chatterbox is the only local voice** (Coqui XTTS removed): voice-clone samples are kept in `voices/` outside the app so a fresh copy reuses them; long lines are read in chunks with real pauses; speed-up keeps the voice's character instead of a metallic sound; it's tuned for natural Hindi (words like *wah*, *yah* pronounced the Mumbai way).
 - **Backdrops**: the video's sides can be filled sharp or blurred, or with a video file you pick, at the brightness you want. Your project's video settings can be made the default for every new project.
 - **Erase the text**: draw a box over a speech bubble or caption on a panel and the text inside is painted out with the bubble's own colour — with an Undo the erase button, and the original kept in `replaced/`.
@@ -64,7 +64,7 @@ The installer installs it for everyone on the PC or just for you. Unzip the port
 
 On Linux (Ubuntu 22.04, Debian 12, Fedora 36 or newer), make the AppImage executable and start it: see [Linux](studio-app/docs/linux.md).
 
-**As a server** on a Linux machine you use from a browser (a NAS, a mini PC): [Recap Studio Server](https://github.com/iEatNoodlez/RecapStudio-Cloud), the upstream project's package, is the same app with no window, behind a login, installed as a service by one script, as a Docker image, or as a package for a QNAP NAS. It runs on 64-bit PCs and on 64-bit ARM (a Raspberry Pi 4 or 5).
+**As a server** on a Linux machine you use from a browser (a NAS, a mini PC): `./run.sh --server` runs the same app with no window, behind a login: see [Linux](studio-app/docs/linux.md).
 
 Everything it needs is included. The first start walks you through a short setup (the default voice's model, about 1.5 GB, downloads inside the app on first use). After that, the app checks for updates when it starts and installs them with one click.
 
@@ -104,9 +104,9 @@ The **Video** stage plays the recap. The project's `output` folder has the video
   <img src="studio-app/docs/images/video.png" width="100%" alt="The Video stage playing the finished recap at 2:30 of 11:13, on a page where Saito introduces himself at the hospital">
 </p>
 
-At the **Publish** stage, your script writer also suggests a clickbait title, a few others, and a thumbnail with labels and arrows on the characters, a "?!" and a speech bubble. Change the words or the pictures and it's drawn again, or press **Redraw with AI** to have an image model repaint it. With the Post to YouTube or Post to TikTok plugin, the video goes up from there too.
+At the **Publish** stage, your script writer also suggests a clickbait title, a few others, and a thumbnail with labels and arrows on the characters, a "?!" and a speech bubble. Change the words or the pictures and it's drawn again, or press **Redraw with AI** to have an image model repaint it, or use a picture of your own. The chapters the video covers go on the thumbnail (CHAPTER 1-59), with a few words of yours if you like (SEASON 1 EXPLAINED). The title, description and tags are researched from the whole story and what people search YouTube for, and the writer then edits its own draft. With the Post to YouTube or Post to TikTok plugin, the video goes up from there too.
 
-Below it, **Series trailer** writes two or three spoiler-free trailer scripts (a hook line plus narration beats, each with a picture the writer picked) and renders the one you choose — the title card, the beats' pictures shown in turn with their lines spoken in the video's voice, music under it — saved beside the video as `trailer - <series>.mp4`. And **Search packaging** does one research pass on how the video should be presented: a search-first title, a front-loaded description, tags, the terms people will search, and a thumbnail brief with its reasoning, each applied over the suggestion with a click.
+The video itself opens with a spoken hook: a few scenes' tease of the series, written once by the writer in the narration's language and played as chapter 1's own opening, ahead of its title card. It's kept as **Chapter 0**: the first row of the chapters table opens it in the script's scene editor, where each scene's line can be edited, voiced again and given its own panels, and scenes added, moved or dropped like a chapter's own. And **Search packaging** does one research pass on how the video should be presented: a search-first title, a front-loaded description, tags, the terms people will search, and a thumbnail brief with its reasoning, each applied over the suggestion with a click.
 
 <p align="center">
   <img src="studio-app/docs/images/thumbnail.jpg" width="80%" alt="A thumbnail of two manga panels side by side: Saito labelled MC with an arrow and a ?!, and the night-shift doctor labelled DRUNK GENIUS with an arrow and the speech bubble SLEEP WHEN YA CAN.">
@@ -175,6 +175,6 @@ Then double-click `run.bat` to start the app. Building the installer is covered 
 
 ## License and credits
 
-MIT. The models it downloads have their own licenses, listed where the app offers them. Magi is for non-commercial use only.
+[MIT](studio-app/LICENSE). The models it downloads have their own licenses, listed where the app offers them. Magi is for non-commercial use only.
 
 The screenshots show Episode 1 of *Give My Regards to Black Jack* (ブラックジャックによろしく) by Shuho Sato, from Denshobato's English edition. Sato lets anyone copy, adapt and publish the series, commercially or not, without asking ([his report on the terms](https://note.com/shuho_sato/n/neda36a41a7b3), in Japanese). The narration, voice, title and thumbnail in them were made by Manga Recap Studio, with Claude Code writing.

@@ -30,10 +30,10 @@ from starlette.concurrency import run_in_threadpool
 import requests
 
 from . import (activity, anime, auth, bubbles, captions, charscan, claude, claude_code, cloud, cover, credits, editors,
-               estimates, focus, outpaint,
+               estimates, focus, hook, outpaint,
                fonts, tall,
                gpu, importer, magi, mcp, music, ocr, online_voices, package, panels, phone, pipeline, plugins, scenes,
-               script, sources, store, system, translate, tts, updates, video, voiceover, youtube)
+               script, sources, store, system, translate, tts, turned, updates, video, voiceover, youtube)
 from . import chatterbox
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -564,6 +564,63 @@ def set_pick(pid: str, file: str = Body(..., embed=True), tall: str | float | li
         ai = p["settings"].get("ai_picks")  # a pick of yours settles it: off the review list
         if ai and file in ai:
             ai.remove(file)
+    return store.update(pid, apply)
+
+
+@app.put("/api/projects/{pid}/hook")
+def set_hook(pid: str, index: int = Body(0, embed=True), text: str = Body(None, embed=True),
+             panels: list | None = Body(None, embed=True)):
+    """The video's opening hook, edited by hand on chapter 0's card (the writer's draft is kept as
+    p["hook"]["scenes"]). text saves scene `index`'s line so the render uses it as-is — empty leaves
+    it for the writer to draft again. panels is that scene's picked panel ids, in play order —
+    empty goes back to its share of the automatic picks (pipeline._scene_picks)."""
+    p = _project(pid)
+
+    def apply(q):
+        h = dict(q.get("hook") or {})
+        scs = hook.scenes_of(h)
+        if not 0 <= index <= len(scs):
+            return
+        while len(scs) <= index:
+            scs.append({"text": "", "panels": []})
+        if text is not None:
+            t = text.strip()
+            sc = dict(scs[index])
+            if t != (sc.get("text") or "").strip():  # the kept voice no longer matches the words
+                for k in ("audio", "duration", "audio_rev"):
+                    sc.pop(k, None)
+            sc["text"] = t
+            scs[index] = sc
+            h.update(lang=(q["settings"].get("narration_language") or "").strip(),
+                     by="you", created=time.time())
+        if panels is not None:
+            known = {x["id"] for x in q["panels"]}
+            scs[index]["panels"] = [str(i) for i in panels if i in known]  # in the order they were clicked
+        h = {k: v for k, v in h.items() if k in ("lang", "by", "created")}
+        h.update(scenes=scs, v=4)
+        q["hook"] = h
+    return store.update(pid, apply)
+
+
+@app.post("/api/projects/{pid}/hook/scene")
+def hook_scene(pid: str, op: str = Body(..., embed=True), index: int = Body(0, embed=True),
+               to: int = Body(None, embed=True)):
+    """Chapter 0's scenes themselves: "add" puts an empty one after index, "del" removes it, "move"
+    puts it at position to."""
+    p = _project(pid)
+
+    def apply(q):
+        h = dict(q.get("hook") or {})
+        scs = hook.scenes_of(h)
+        if op == "add":
+            scs.insert(min(index + 1, len(scs)), {"text": "", "panels": []})
+        elif op == "del" and 0 <= index < len(scs):
+            scs.pop(index)
+        elif op == "move" and 0 <= index < len(scs) and to is not None and 0 <= to < len(scs):
+            scs.insert(to, scs.pop(index))
+        base = {k: v for k, v in h.items() if k in ("lang", "by", "created")}
+        base.update(scenes=scs, v=4)
+        q["hook"] = base
     return store.update(pid, apply)
 
 
@@ -1462,14 +1519,51 @@ def _turned(box, degrees, w, h):
     return [t, w - r, b, w - l]
 
 
+def _turned_pick(v, degrees):
+    """A drawn part kept on a picture (tall_picks/expand_picks, as fractions) turned with it: a single
+    box, or a list of parts — each a box or {"side": [boxes]} for pictures joined side by side. Other
+    shapes ("split", "pan", a percent) don't point at a place, so they come back as they are."""
+    if not isinstance(v, list):
+        return v
+
+    def one(r):
+        return [round(z, 6) for z in _turned(r, degrees, 1, 1)]
+    if len(v) == 4 and all(isinstance(z, (int, float)) and not isinstance(z, bool) for z in v):
+        return one(v)
+    return [{**e, "side": [one(r) for r in e["side"]]}
+            if isinstance(e, dict) and isinstance(e.get("side"), list)
+            else one(e) if isinstance(e, list) and len(e) == 4 else e for e in v]
+
+
+def _turn_record(proj, x, degrees, w, h):
+    """A piece's record turned with its picture (inside store.update's apply): its black boxes, text
+    boxes and any part drawn to keep all turn too."""
+    for c in x.get("cover") or []:
+        c["box"] = [round(v, 6) for v in _turned(c["box"], degrees, 1, 1)]
+    for b in x.get("bubbles") or []:
+        b["box"] = [int(round(v)) for v in _turned(b["box"], degrees, w, h)]
+        b["lines"] = [[int(round(v)) for v in _turned(ln, degrees, w, h)]
+                      for ln in b.get("lines") or []]
+        if degrees != 180:
+            b["vertical"] = not b.get("vertical")
+    for key in ("tall_picks", "expand_picks"):  # a drawn part turns with its picture
+        picks = proj["settings"].get(key)
+        if picks and picks.get(x["file"]) not in (None, "auto"):
+            picks[x["file"]] = _turned_pick(picks[x["file"]], degrees)
+
+
+_TURN_HOW = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
 @app.post("/api/projects/{pid}/panels/{panel_id}/rotate")
 def rotate_panel(pid: str, panel_id: str, degrees: int = Body(90, embed=True)):
     """Turn a piece's picture a quarter-turn (degrees: 90, 180 or 270, clockwise). The saved image turns,
-    so the video and every view of it show it the new way; its black boxes and text boxes turn with it."""
+    so the video and every view of it show it the new way; its black boxes, text boxes and any part drawn
+    to keep turn with it."""
     p = _project(pid)
     _no_running_job(pid)
     degrees = int(degrees) % 360
-    if degrees not in (90, 180, 270):
+    if degrees not in _TURN_HOW:
         raise HTTPException(400, "degrees must be 90, 180 or 270")
     panel = next((x for x in p["panels"] if x["id"] == panel_id), None)
     if panel is None:
@@ -1487,20 +1581,61 @@ def rotate_panel(pid: str, panel_id: str, degrees: int = Body(90, embed=True)):
     def apply(proj):
         for x in proj["panels"]:
             if x["id"] == panel_id:
-                for c in x.get("cover") or []:
-                    c["box"] = [round(v, 6) for v in _turned(c["box"], degrees, 1, 1)]
-                for b in x.get("bubbles") or []:
-                    b["box"] = [int(round(v)) for v in _turned(b["box"], degrees, w, h)]
-                    b["lines"] = [[int(round(v)) for v in _turned(ln, degrees, w, h)]
-                                  for ln in b.get("lines") or []]
-                    if degrees != 180:
-                        b["vertical"] = not b.get("vertical")
+                _turn_record(proj, x, degrees, w, h)
                 proj["panels_rev"] = int(time.time())  # the views show the turned picture
                 return x
         raise HTTPException(404, "Panel not found")
 
-    how = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}[degrees]
-    panels.imwrite(path, cv2.rotate(img, how), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    panels.imwrite(path, cv2.rotate(img, _TURN_HOW[degrees]), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return store.update(pid, apply)
+
+
+@app.post("/api/projects/{pid}/panels/turned")
+def turned_panels(pid: str):
+    """The pieces whose picture looks the wrong way up — a page scanned sideways or upside down, or a
+    piece turned before — and the quarter-turn each one's lettering says it needs (turned.py), for the
+    scene list's Turned pieces filter."""
+    p = _project(pid)
+    return {"turns": turned.scan(p, store.project_dir(pid))}
+
+
+@app.post("/api/projects/{pid}/panels/turn")
+def turn_panels(pid: str, turns: dict = Body(..., embed=True)):
+    """Each named piece's picture turned the way it needs ({panel id: degrees}) — the Turned pieces
+    scan's verdict for many at once. Pieces of a chapter whose video scrolls (their own picture isn't
+    what it shows) or whose file is gone are skipped and named."""
+    p = _project(pid)
+    _no_running_job(pid)
+    want = {i: int(dg) % 360 for i, dg in turns.items()}
+    if any(dg not in _TURN_HOW for dg in want.values()):
+        raise HTTPException(400, "degrees must be 90, 180 or 270")
+    s, d = p["settings"], store.project_dir(pid)
+    scrolled = {c["id"] for c in p["chapters"]
+                if pipeline._scrolls(s, [x for x in p["pages"] if x["chapter"] == c["id"]])}
+    shapes, skipped = {}, []
+    for x in p["panels"]:
+        if want.get(x["id"]) is None:
+            continue
+        if x["chapter"] in scrolled:
+            skipped.append(x["id"])
+            continue
+        path = d / "panels" / x["file"]
+        img = panels.imread(path)
+        if img is None:
+            skipped.append(x["id"])
+            continue
+        shapes[x["id"]] = img.shape[:2]
+        panels.imwrite(path, cv2.rotate(img, _TURN_HOW[want[x["id"]]]), [cv2.IMWRITE_JPEG_QUALITY, 92])
+
+    def apply(proj):
+        for x in proj["panels"]:
+            if x["id"] in shapes:
+                h, w = shapes[x["id"]]
+                _turn_record(proj, x, want[x["id"]], w, h)
+        if shapes:
+            proj["panels_rev"] = int(time.time())
+        return {"turned": len(shapes), "skipped": skipped}
+
     return store.update(pid, apply)
 
 
@@ -1876,7 +2011,7 @@ def run(pid: str, steps: list[str] = Body(..., embed=True),
     else run once it's stopped, with stop (the page asks first). preview: a silent test render of the video
     (pipeline.run_video), kept out of the real output. preview_seconds caps it to the first so-many seconds;
     preview_audio voices the capped lines and keeps the sound on. options: more keys a step reads from the job's
-    options (the trailer's variant)."""
+    options."""
     p = _project(pid)
     if only and "script" in steps:  # a scene named by a piece left out: its first piece used stands for it
         named = set(only)
@@ -3072,6 +3207,8 @@ def edit_title(pid: str, title: str | None = Body(None, embed=True),
         if title is not None:
             yt["title"] = title.strip()[:100]
         if description is not None:
+            if not p["settings"].get("youtube_chapters"):
+                description = youtube.without_chapters(description)
             yt["description"] = youtube.fit_description(description, p["settings"])
         if tags is not None:
             items = tags if isinstance(tags, list) else str(tags).split(",")
@@ -3130,8 +3267,49 @@ def redraw_thumbnail(pid: str, text: str | None = Body(None, embed=True), panel:
         drawn = youtube.draw(p, [byid[i] for i in pics], marks, text)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
-    return store.update(pid, lambda q: q["youtube"].update(text=text, pictures=pics, panel=pics[0], marks=marks,
-                                                          file=drawn["file"], created=time.time()))
+
+    def keep(q):
+        q["youtube"].update(text=text, pictures=pics, panel=pics[0], marks=marks)
+        youtube.keep_drawn(q["youtube"], drawn)
+    return store.update(pid, keep)
+
+
+def _settle(pid: str, **changes):
+    def keep(q):
+        youtube.settle(q["youtube"], **changes)
+    return store.update(pid, keep)
+
+
+@app.post("/api/projects/{pid}/youtube/custom")
+async def custom_thumbnail(pid: str, file: UploadFile):
+    """A picture of your own as the thumbnail (fitted to 1280x720), used instead of the drawn one and the AI's."""
+    p = _project(pid)
+    if not p.get("youtube"):
+        raise HTTPException(404, "No title has been suggested yet")
+    try:
+        custom = youtube.save_custom(p, await file.read())
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+    return _settle(pid, custom=custom, use="custom")
+
+
+@app.delete("/api/projects/{pid}/youtube/custom")
+def remove_custom_thumbnail(pid: str):
+    """Your own picture taken off: the AI's, or the drawn one, is used again."""
+    if not (_project(pid).get("youtube") or {}).get("custom"):
+        raise HTTPException(404, "There's no picture of yours to take off")
+    out = _settle(pid, custom=None, use=None)
+    (store.project_dir(pid) / youtube.CUSTOM).unlink(missing_ok=True)
+    return out
+
+
+@app.post("/api/projects/{pid}/youtube/use")
+def use_thumbnail(pid: str, which: str = Body(..., embed=True)):
+    """Which thumbnail goes up with the video: "drawn", "ai" or "custom"."""
+    yt = _project(pid).get("youtube")
+    if not yt or which not in ("drawn", "ai", "custom") or (which != "drawn" and not yt.get(which)):
+        raise HTTPException(404, "There's no such thumbnail")
+    return _settle(pid, use=which)
 
 
 @app.post("/api/projects/{pid}/youtube/redraw")
@@ -3144,7 +3322,7 @@ def redraw_with_ai(pid: str):
         ai = youtube.redraw(p)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
-    return store.update(pid, lambda q: q["youtube"].update(ai=ai))
+    return _settle(pid, ai=ai)
 
 
 @app.get("/api/redraw/{provider}/models")

@@ -1,6 +1,6 @@
 # Terms of use
 
-Recap Studio is free software, published under the [MIT license](https://github.com/iEatNoodlez/RecapStudio/blob/main/LICENSE). These terms add what the license doesn't say.
+Recap Studio is free software, published under the [MIT license](https://github.com/shivamshukla13jun/manga-recap-studio/blob/main/studio-app/LICENSE). These terms add what the license doesn't say.
 
 **It's yours to run, at your own risk.** The program is provided as is, without any warranty. It makes videos from comics you provide, using services you choose and keys you own. Check what it makes before you publish it: narration, titles, thumbnails and the YouTube-safe pass can all make mistakes.
 
@@ -12,6 +12,6 @@ Recap Studio is free software, published under the [MIT license](https://github.
 
 **No service, no account.** There is nothing to subscribe to, no account to close and no data held for you anywhere but on your own computer (see the [privacy policy](privacy.md)).
 
-**Questions.** Open an issue at [github.com/iEatNoodlez/RecapStudio](https://github.com/iEatNoodlez/RecapStudio/issues).
+**Questions.** Open an issue at [github.com/shivamshukla13jun/manga-recap-studio](https://github.com/shivamshukla13jun/manga-recap-studio/issues).
 
 Last changed: 9 November 2026.

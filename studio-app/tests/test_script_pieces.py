@@ -127,4 +127,87 @@ pipeline.submit = lambda pid, steps, only, *a, **k: asked.update(only=only) or r
 api.post(f"{url}/run", json={"steps": ["script"], "only": [ids[3]]})
 pipeline.submit = real
 check("Rewrite reaches the piece used", ids[4] in (asked.get("only") or []), str(asked))
+job = pipeline.latest_for(pid)
+if job:  # the pipeline's worker doesn't run in this test — let it go so the endpoints below answer
+    job["status"] = "done"
+
+# ---- turning pieces upright (turned.py, the rotate and turn endpoints) ----
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from recap import ocr as ocr_mod, panels as panelio, turned  # noqa: E402
+
+mark = np.zeros((40, 100, 3), np.uint8)
+mark[0:8, 0:8] = 255  # the "lettering": a bright block at its top-left, unmistakable turned
+
+
+def fake_det(img):
+    ys, xs = np.where(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) > 200)
+    if not len(ys):
+        return None, 0.0
+    b = np.array([[xs.min(), ys.min()], [xs.max() + 1, ys.min()],
+                  [xs.max() + 1, ys.max() + 1], [xs.min(), ys.max() + 1]], np.float32)
+    return np.stack([b, b]), 0.0
+
+
+def fake_cls(batch):
+    res = []
+    for c in batch:
+        g = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY) if c.ndim == 3 else c
+        if g[:5, :5].mean() > 200:
+            res.append(["0", 0.95])
+        elif g[-5:, -5:].mean() > 200:
+            res.append(["180", 0.95])
+        else:
+            res.append(["0", 0.4])
+    return batch, res, 0.0
+
+
+check("an upright picture needs no turn", turned.orientation(mark, fake_det, fake_cls) == 0)
+check("an upside-down picture is flagged for a half-turn",
+      turned.orientation(cv2.rotate(mark, cv2.ROTATE_180), fake_det, fake_cls) == 180)
+check("a picture turned right is flagged for a turn back left",
+      turned.orientation(cv2.rotate(mark, cv2.ROTATE_90_CLOCKWISE), fake_det, fake_cls) == 270)
+check("and one turned left, for a turn right",
+      turned.orientation(cv2.rotate(mark, cv2.ROTATE_90_COUNTERCLOCKWISE), fake_det, fake_cls) == 90)
+check("a picture with no lettering can't be called",
+      turned.orientation(np.zeros((40, 100, 3), np.uint8), fake_det, fake_cls) == -1)
+
+d = store.project_dir(pid)
+r = api.put(f"{url}/picks", json={"file": files[0], "tall": [0.1, 0.2, 0.6, 0.8]})
+store.update(pid, lambda p: p["panels"][0].update(
+    bubbles=[{"box": [10, 20, 60, 40], "lines": [[10, 20, 60, 40]], "vertical": False, "text": "hi"}],
+    cover=[{"box": [0.1, 0.2, 0.6, 0.8], "by": "you"}]))
+h0, w0 = panelio.imread(d / "panels" / files[0]).shape[:2]
+r = api.post(f"{url}/panels/{ids[0]}/rotate", json={"degrees": 90})
+check("a turn saves", r.status_code == 200, r.text[:200])
+p = store.load(pid)
+check("the picture file turned", panelio.imread(d / "panels" / files[0]).shape[:2] == (w0, h0))
+check("the drawn part turned with it", p["settings"]["tall_picks"][files[0]] == [0.2, 0.1, 0.8, 0.6],
+      str(p["settings"]["tall_picks"].get(files[0])))
+check("the black box turned with it", p["panels"][0]["cover"][0]["box"] == [0.2, 0.1, 0.8, 0.6],
+      str(p["panels"][0]["cover"]))
+check("the text box turned with it",
+      p["panels"][0]["bubbles"][0]["box"] == [h0 - 40, 10, h0 - 20, 60], str(p["panels"][0]["bubbles"]))
+check("and the line flipped to vertical", p["panels"][0]["bubbles"][0]["vertical"] is True)
+
+r = api.post(f"{url}/panels/turn", json={"turns": {ids[1]: 180, ids[2]: 90}})
+check("a bulk turn saves", r.json().get("turned") == 2 and not r.json().get("skipped"), str(r.json()))
+
+# the scan: a turned page's pieces are flagged, each with the turn its own lettering calls for
+down = cv2.rotate(mark, cv2.ROTATE_180)
+cv2.imwrite(str(d / "pages" / p["pages"][0]["file"]), down)           # the page is upside down
+cv2.imwrite(str(d / "panels" / files[3]), down)                      # turns with its page
+cv2.imwrite(str(d / "panels" / files[4]), mark)                      # already turned right by hand — stays out
+cv2.imwrite(str(d / "panels" / files[5]), np.zeros((40, 100, 3), np.uint8))  # no lettering: takes its page's verdict
+store.update(pid, lambda p: [x.update(enabled=i in (3, 4, 5)) for i, x in enumerate(p["panels"])])
+real_get = ocr_mod._get
+ocr_mod._get = lambda *a, **k: SimpleNamespace(text_det=fake_det, text_cls=fake_cls)
+try:
+    r = api.post(f"{url}/panels/turned")
+finally:
+    ocr_mod._get = real_get
+check("the scan flags the turned pieces with the turn each needs",
+      r.json().get("turns") == {ids[3]: 180, ids[5]: 180}, str(r.json()))
 done()

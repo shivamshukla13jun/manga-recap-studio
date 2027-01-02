@@ -81,4 +81,27 @@ check("a drawn part is cut from the whole picture", tall.dims(items[0]["images"]
       tall.dims(items[0]["images"][0]))
 check("a picture without one still loses its margins", abs(tall.dims(items[1]["images"][0])[0] - 600) < 8,
       tall.dims(items[1]["images"][0]))
+
+# joined parts ({"side": [rects]}): one shot, the crops side by side in the order kept
+mode, pos = tall._choice({"tall_picks": {"x": [[0, 0, 1, 0.5], {"side": [[0, 0.5, 1, 0.75], [0, 0.75, 1, 1]]}]}}, "x")
+check("a joined entry reads as a parts pick", mode == "parts" and pos[1]["side"] == [[0, 0.5, 1, 0.75], [0, 0.75, 1, 1]],
+      (mode, pos))
+check("a joined entry down to one part is just a part",
+      tall._choice({"tall_picks": {"x": [{"side": [[0, 0, 1, 0.5]]}]}}, "x") == ("parts", [[0, 0, 1, 0.5]]))
+joined = np.full((1200, 800, 3), 24, np.uint8)
+joined[:600] = (30, 90, 200)
+joined[600:] = (200, 120, 30)
+cv2.imwrite(str(d / "panels" / "joined.png"), joined)
+settings = {"tall_picks": {"joined.png": [[0, 0, 0.4, 0.5], {"side": [[0, 0.05, 1, 0.35], [0, 0.5, 1, 0.9]]}]}}
+items = [{"type": "scene", "images": [d / "panels" / "joined.png"], "image_src": ["joined.png"]}]
+tall.attach(items, d, (1920, 1080), settings, compute=True)
+outs = items[0]["images"]
+check("each shot is a picture of its own", len(outs) == 2, len(outs))
+wh = tall.dims(outs[1])  # 360 tall: the top crop at its own height, the taller bottom one scaled to match
+check("the joined shot is its crops side by side", wh == (360, 1406), wh)
+got = cv2.imread(str(outs[1]))
+check("each part's picture fills its side", got is not None and abs(int(got[150, 400, 0]) - 30) < 10
+      and abs(int(got[150, 1000, 0]) - 200) < 10, got[150, [400, 1000], 0] if got is not None else None)
+check("a dark gutter splits them", abs(int(got[150, 802, 0]) - 24) < 10 and abs(int(got[150, 802, 2]) - 24) < 10,
+      got[150, 802])
 done()

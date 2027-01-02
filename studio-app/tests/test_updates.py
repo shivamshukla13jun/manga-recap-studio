@@ -19,7 +19,7 @@ os.environ["RECAP_DATA"] = str(data_folder())
 os.environ["RECAP_UPDATE_URL"] = f"http://127.0.0.1:{port}/latest"
 NEW_APPIMAGE = b"#!/bin/sh\necho the new Recap Studio\n" * 50
 
-RELEASE = {"tag_name": "v0.2.1", "html_url": "https://github.com/iEatNoodlez/RecapStudio/releases/tag/v0.2.1",
+RELEASE = {"tag_name": "v0.2.1", "html_url": "https://github.com/shivamshukla13jun/manga-recap-studio/releases/tag/v0.2.1",
            "assets": [{"name": n, "browser_download_url": f"https://example.invalid/{n}", "size": 1,
                        "digest": "sha256:" + "0" * 64}
                       for n in ("Recap-Studio-Full-Portable-0.2.1.zip", "Recap-Studio-Full-Setup-0.2.1.exe",

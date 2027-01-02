@@ -2,7 +2,7 @@
 
 ## Download and install
 
-Download from the [Releases](https://github.com/iEatNoodlez/RecapStudio/releases) page (Windows 10 or 11, 64-bit). There are two editions, both free, from the same version of the app:
+Download from the [Releases](https://github.com/shivamshukla13jun/manga-recap-studio/releases) page (Windows 10 or 11, 64-bit). There are two editions, both free, from the same version of the app:
 
 - **Lite**: the whole app, with no plugins. You can install single plugins in Settings → **Manage plugins**.
 - **Full Suite**: Lite with the [plugins](plugins.md) that add features built in, in the app's own `plugins\` folder.
@@ -78,7 +78,7 @@ To use your normal browser instead:
 
 `packaging\build.ps1 -Version 1.0.0 -Edition lite` builds `dist\Recap Studio\` (the app with its own Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), the packages in `requirements.txt` plus imageio-ffmpeg, and `Recap Studio.exe`, a small launcher compiled from `packaging\launcher`), zips it as the portable download, and, when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, compiles `packaging\installer.iss` into the setup. `-Edition full` builds Full Suite: the same, with the feature plugins from Recap Studio's plugin list unpacked into the app's `plugins\` folder (`packaging\bundle_plugins.py`, each checked against the list's SHA-256), at the list's commit that `packaging\plugins.json` pins. Before tagging a release, move that pin to the list's latest commit once the list's tests pass against this version, and tag that commit of the list `app-v<version>`. `-PluginsFrom <a checkout of the list>` takes them from there instead (testing). Both write `VERSION` and `EDITION` into the app's folder.
 
-Pushing a tag such as `v1.0.0` to GitHub builds both editions in GitHub Actions (`.github\workflows\build.yml`) and attaches the four files to a release, with `packaging\release-notes.md` (which file is which) above GitHub's list of changes; running that workflow by hand keeps them as the run's artifacts instead. The app's update check (`recap/updates.py`) reads the latest release of `iEatNoodlez/RecapStudio` and picks its edition's file by name: Lite's end in `-setup.exe` (installed copies) and `-portable.zip` (portable ones), which is what copies of 0.1.x look for too, and Full Suite's are `Recap-Studio-Full-Setup-<version>.exe` and `Recap-Studio-Full-Portable-<version>.zip`, which they don't match. So keep those names. Tags are versions (`v1.2.0`, or `v1.3.0-beta.1` for a pre-release, which GitHub's "latest" leaves out).
+Pushing a tag such as `v1.0.0` to GitHub builds both editions in GitHub Actions (`.github\workflows\build.yml`) and attaches the four files to a release, with `packaging\release-notes.md` (which file is which) above GitHub's list of changes; running that workflow by hand keeps them as the run's artifacts instead. The app's update check (`recap/updates.py`) reads the latest release of `shivamshukla13jun/manga-recap-studio` and picks its edition's file by name: Lite's end in `-setup.exe` (installed copies) and `-portable.zip` (portable ones), which is what copies of 0.1.x look for too, and Full Suite's are `Recap-Studio-Full-Setup-<version>.exe` and `Recap-Studio-Full-Portable-<version>.zip`, which they don't match. So keep those names. Tags are versions (`v1.2.0`, or `v1.3.0-beta.1` for a pre-release, which GitHub's "latest" leaves out).
 
 ## Shipping the app
 

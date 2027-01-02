@@ -41,6 +41,8 @@
       <button id="scene-fitframe" class="chip" hidden title="Mark the biggest centered 16:9 part on every shown picture that isn't 16:9 — parts you drew yourself stay">Fit all to frame</button>
       <button id="scene-blank" class="chip" hidden title="Scan the pieces for ones whose picture is (almost) empty — gutter slivers and flat gaps the cut left behind — and list their scenes to delete them">Empty pieces</button>
       <button id="scene-delblank" class="chip" hidden title="Delete every empty piece the scan found — gone for good (detect the chapter's panels again to get one back)">Delete all</button>
+      <button id="scene-turned" class="chip" hidden title="Scan the pieces for pictures the wrong way up — a page scanned sideways or upside down, a piece turned before — and list their scenes to fix them">Turned pieces</button>
+      <button id="scene-turnall" class="chip" hidden title="Turn every flagged piece the way its lettering says it needs — the saved pictures turn, so the video shows them right too">Turn them upright</button>
       <button id="scene-pending" class="chip" hidden title="The next scene you marked as pending — click to go to it">Pending</button>
     </div>
     <ol id="scene-list" class="scene-list" aria-label="Scenes"></ol>
@@ -230,14 +232,31 @@
           <div id="publish-none" class="muted" hidden>No posting service is set up yet. Post to YouTube and Post to TikTok are plugins: add one, connect your account, and its button comes here.
             <button type="button" class="link" id="publish-setup">Open Settings → Manage plugins</button></div>
         </section>
+        <!-- what the packaging is made with: set before it's suggested or researched (project settings) -->
+        <section class="proj-settings yt-before" aria-label="Before it's researched">
+          <h2>Before it's researched</h2>
+          <label class="yt-field"><span>Your words on the thumbnail <span class="hint">optional, up to 32 letters: put in a corner, and the title, description and tags are written to fit it</span></span>
+            <input data-key="thumb_note" maxlength="32" placeholder="Season 1 explained"></label>
+          <label class="check"><input data-key="thumb_chapters" type="checkbox"> Put the chapters the video covers on the thumbnail (CHAPTER 1-59)</label>
+          <label class="check"><input data-key="youtube_chapters" type="checkbox"> List the chapters with their times in the description</label>
+          <label class="check"><input data-key="deep_research" type="checkbox"> Research it thoroughly <span class="hint">every chapter's summary is sent, and the writer then edits its own draft in a second request: better, for about twice the tokens</span></label>
+        </section>
         <div id="yt-empty" class="empty-note">No title or thumbnail yet. <b>Suggest a title and thumbnail</b> has your script writer read the story and pick them; Make the recap does it after the script when it's ticked in the panel beside.</div>
         <div id="yt-out" class="yt-out" hidden>
           <div class="yt-top">
             <div class="yt-pic-col">
-              <a id="yt-thumb-link" target="_blank" title="Open the thumbnail"><img id="yt-thumb" alt="Thumbnail"></a>
+              <figure id="yt-custom" class="yt-ai" hidden>
+                <a id="yt-custom-link" target="_blank" title="Open your picture"><img id="yt-custom-img" alt="Your own thumbnail"></a>
+                <figcaption class="yt-use-row"><span id="yt-custom-by" class="hint"></span><button type="button" class="ghost small" data-use="custom"></button>
+                  <button type="button" id="yt-custom-remove" class="ghost small">Take it off</button></figcaption>
+              </figure>
+              <figure id="yt-drawn" class="yt-ai">
+                <a id="yt-thumb-link" target="_blank" title="Open the thumbnail"><img id="yt-thumb" alt="Thumbnail"></a>
+                <figcaption class="yt-use-row"><span class="hint">Drawn by Recap Studio.</span><button type="button" class="ghost small" data-use="drawn"></button></figcaption>
+              </figure>
               <figure id="yt-ai" class="yt-ai" hidden>
                 <a id="yt-ai-link" target="_blank" title="Open the AI version"><img id="yt-ai-img" alt="Redrawn with AI"></a>
-                <figcaption id="yt-ai-by" class="hint"></figcaption>
+                <figcaption class="yt-use-row"><span id="yt-ai-by" class="hint"></span><button type="button" class="ghost small" data-use="ai"></button></figcaption>
               </figure>
             </div>
             <div class="yt-side">
@@ -259,6 +278,8 @@
         </div>
         <div class="yt-actions"><button type="button" id="yt-suggest" class="ghost">Suggest a title and thumbnail</button>
           <button type="button" id="yt-ai-go" class="ghost" hidden>Redraw with AI</button>
+          <button type="button" id="yt-custom-go" class="ghost" hidden title="A JPG, PNG or WebP of your own. It's fitted to 1280×720 and used as it is: nothing is drawn on it.">Use my own picture…</button>
+          <input type="file" id="yt-custom-file" accept="image/*" hidden>
           <span id="yt-ai-status" class="hint"></span></div>
         <section id="yt-upload" class="yt-upload" hidden>
           <h2>Uploading it by hand</h2>
@@ -268,11 +289,11 @@
           <label class="yt-field"><span>Description <span class="hint">this video's own part, after the series text</span></span>
             <textarea id="yt-desc" rows="7"></textarea></label>
           <div class="yt-row"><button type="button" id="yt-desc-copy" class="ghost small">Copy</button>
-            <span class="hint">The sheet below has the chapter timestamps pasted into it already.</span></div>
+            <span id="yt-desc-chapters" class="hint">The sheet below has the chapter timestamps pasted into it already.</span></div>
           <label class="yt-field"><span>Tags <span class="hint">commas between them, as YouTube's box takes them</span></span>
             <input id="yt-tags"></label>
           <div class="yt-row"><button type="button" id="yt-tags-copy" class="ghost small">Copy</button></div>
-          <span class="field-head">The upload sheet <span class="hint">title, description with the chapters, tags, files and Studio settings, in one</span></span>
+          <span class="field-head">The upload sheet <span class="hint">title, description, tags, files and Studio settings, in one</span></span>
           <div id="yt-up-parts" class="output-parts"></div>
           <span id="yt-limits" class="hint"></span>
           <pre id="yt-sheet" class="yt-sheet"></pre>
@@ -284,22 +305,10 @@
           </div>
         </section>
         <section class="yt-promo">
-          <h2>Series trailer</h2>
-          <p class="hint">A 30–60 second trailer for the whole series. The writer drafts spoiler-free scripts
-            from the story — a hook line and a handful of narration beats, each with a picture it picked —
-            and the one you choose renders like a chapter, in the video's own voice and look.</p>
-          <div id="trailer-list" class="trailer-list"></div>
-          <div class="yt-row">
-            <button type="button" id="trailer-write" class="ghost">Write trailer scripts</button>
-            <a id="trailer-link" class="link" download hidden></a>
-            <span id="trailer-note" class="hint"></span>
-          </div>
-        </section>
-        <section class="yt-promo">
           <h2>Search packaging</h2>
           <p class="hint">How this video should be packaged for YouTube search and suggestions — researched in
-            the same request that suggests the title above, from what YouTube's search shows now: a
-            search-first title, the terms people will use, hashtags, and a thumbnail brief. Apply them over
+            the same job that suggests the title above, from what people type into YouTube's search and
+            what it shows now: a search-first title, the terms people will use, hashtags, and a thumbnail brief. Apply them over
             the suggestion, or take what helps.</p>
           <div id="seo-out" class="seo-out" hidden></div>
           <div class="yt-row">
@@ -467,6 +476,9 @@
           <label>Style
             <select data-key="video_style"><option value="auto">Automatic</option><option value="motion">Pan and zoom</option><option value="stills">Stills</option></select></label>
           <label class="check"><input data-key="intro_card" type="checkbox"> Open each chapter with its title card (the series' and chapter's names)</label>
+          <label class="check"><input data-key="hook_intro" type="checkbox"> Open the video with a spoken hook that teases the series (in the narration's language)</label>
+          <div class="effect-row"><button type="button" id="hook-write" class="ghost small">Write the hook again</button>
+            <span id="hook-now" class="hint"></span></div>
           <label>Effect on every scene
             <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option><option value="cinematic">Cinematic camera: a new framing every 1.6 s, punch-in and blur at each cut</option></select></label>
           <span class="hint">Automatic gives scenes with a hit or loud beat a quick punch and shake; the rest play plain. Any other choice puts that move on every scene in the video.</span>
@@ -808,6 +820,7 @@
           <label>Resolution
             <select data-key="resolution" data-type="number"><option value="1080">1080p (1920×1080)</option><option value="720">720p (1280×720)</option><option value="480">480p (854×480)</option><option value="360">360p (640×360)</option></select></label>
           <label class="check"><input data-key="intro_card" type="checkbox"> Open each chapter with its title card (the series' and chapter's names)</label>
+          <label class="check"><input data-key="hook_intro" type="checkbox"> Open the video with a spoken hook that teases the series (in the narration's language)</label>
           <label>Effect on every scene
             <select data-key="panel_effect"><option value="auto">Automatic: on hits and loud beats</option><option value="none">None</option><option value="impact">Punch and shake</option><option value="zoom">Slow zoom in</option><option value="shake">Handheld shake</option><option value="flash">Flash at each shot's start</option><option value="cinematic">Cinematic camera: a new framing every 1.6 s, punch-in and blur at each cut</option></select></label>
           <label>When the video is made
@@ -1310,6 +1323,22 @@
     <div id="tall-summary" class="muted"></div>
     <div id="tall-list" class="tall-list"></div>
     <div class="import-actions"><button value="cancel" class="ghost">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="hook-panels-dialog" class="wide-dialog">
+  <form method="dialog" novalidate class="import-form">
+    <h2>This hook scene's panels</h2>
+    <p class="muted">The pictures this hook scene plays over, ahead of Chapter 1 — the hook is chapter 1's own opening,
+      video. Click a panel to add it, again to take it out; the number is the order it plays in.</p>
+    <div id="hook-picks-summary" class="muted"></div>
+    <div id="hook-picks" class="hook-picks"></div>
+    <div class="import-actions">
+      <button id="hook-picks-more" type="button" class="ghost" title="Show the next chapters' panels too">More chapters</button>
+      <button id="hook-picks-auto" type="button" class="ghost" title="No picks of your own: Chapter 1's own scenes are used, in order">Back to automatic</button>
+      <button id="hook-picks-save" type="button" class="primary">Save the picks</button>
+      <button value="cancel" class="ghost">Close</button>
+    </div>
   </form>
 </dialog>
 

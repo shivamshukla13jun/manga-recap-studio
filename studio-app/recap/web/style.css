@@ -644,6 +644,7 @@ dialog.ai-dialog { width: min(1180px, 96vw); }
 .card .pieces .piece-off img { opacity: .3; filter: grayscale(1); }
 .card .pieces .piece-tag { position: absolute; top: 4px; left: 4px; font-size: 11px; line-height: 1.4; padding: 0 5px;
   border-radius: 3px; background: var(--danger); color: #fff; pointer-events: none; }
+.card .pieces .piece-tag.turn-tag { pointer-events: auto; cursor: pointer; border: none; background: var(--warn); color: #fff; }
 .card .pieces .piece-use { position: absolute; bottom: 4px; right: 4px; font-size: 11px; padding: 1px 7px; }
 
 /* every piece left out as the scan group's pages, in one dialog */
@@ -681,10 +682,38 @@ dialog.ai-dialog { width: min(1180px, 96vw); }
 .credit-piece.boxes-piece .boxed img { max-width: 100%; max-height: 210px; width: auto; height: auto; }
 .crop-frame .bbox .bbox-x { position: absolute; top: -10px; right: -10px; width: 20px; height: 20px; border-radius: 50%;
   background: var(--danger); color: #fff; font: 13px/20px sans-serif; text-align: center; pointer-events: auto; cursor: pointer; }
-/* the parts kept from a tall piece, numbered in the order the scene shows them (tall.py "parts" pick) */
-.crop-frame .bbox.part { background: rgba(255, 255, 255, .12); outline: 2px solid var(--accent); }
+/* the parts kept from a tall piece, numbered in the order the scene shows them (tall.py "parts" pick):
+   dragged on the picture to move, a corner handle to resize, reordered in the rail beside it */
+.crop-frame .bbox.part { background: rgba(255, 255, 255, .12); outline: 2px solid var(--accent);
+  pointer-events: auto; cursor: grab; touch-action: none; }
+.crop-frame .bbox.part.moving { cursor: grabbing; outline-color: #fff; }
+.crop-frame .bbox.part.joined { outline-style: dashed; }  /* joined parts: one shot, side by side */
 .crop-frame .bbox.part .bbox-no { position: absolute; top: -10px; left: -10px; width: 20px; height: 20px; border-radius: 50%;
   background: var(--accent); color: #fff; font: 13px/20px sans-serif; text-align: center; }
+.crop-frame .bbox-handle { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--accent);
+  outline: 1px solid #fff; pointer-events: auto; }
+.crop-frame .bbox-handle.nw { top: 1px; left: 1px; cursor: nwse-resize; }
+.crop-frame .bbox-handle.ne { top: 1px; right: 1px; cursor: nesw-resize; }
+.crop-frame .bbox-handle.sw { bottom: 1px; left: 1px; cursor: nesw-resize; }
+.crop-frame .bbox-handle.se { bottom: 1px; right: 1px; cursor: nwse-resize; }
+/* the same parts as thumbnails in a vertical rail beside the picture, dragged up or down to reorder */
+.crop-main { display: flex; gap: 12px; align-items: flex-start; }
+.crop-main .crop-frame img { max-width: 78vw; }
+.parts-rail { display: flex; flex-direction: column; gap: 8px; max-height: 78vh; overflow-y: auto; padding: 8px; }
+.part-item { position: relative; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px; cursor: grab; background: var(--panel); }
+.part-item.over { border-color: var(--accent); }
+.part-item.dragging { opacity: .5; }
+.part-item.pop { animation: part-pop .45s; }
+@keyframes part-pop { 0% { transform: scale(1); } 40% { transform: scale(1.18); } 100% { transform: scale(1); } }
+.part-no { position: absolute; top: -7px; left: -7px; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent); color: #fff; font: 12px/18px sans-serif; text-align: center; }
+.part-thumb { width: 74px; height: auto; display: block; border-radius: 4px; }
+.part-item { flex-direction: column; align-items: stretch; }
+.part-item.joined { border-color: var(--accent); border-style: dashed; }
+.part-join { align-self: center; margin-top: 3px; padding: 1px 8px; font-size: 11px; border: 1px solid var(--line);
+  border-radius: 4px; background: transparent; color: var(--dim, #aaa); cursor: pointer; }
+.part-join:hover { color: #fff; border-color: var(--accent); }
 .box-tag { font-size: 12px; padding: 0 6px; border-radius: 3px; background: #000; color: #fff; }
 .import-place { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .import-place select { flex: 1; min-width: 0; }
@@ -923,25 +952,24 @@ label.button-like:hover { border-color: var(--accent); }
 .yt-pics img { border-radius: 6px; }
 .yt-upload { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; margin-top: 12px; }
 .yt-upload h2 { margin: 0; font-size: 15px; }
+.yt-before { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; }
+.yt-before h2 { margin: 0; font-size: 15px; }
+.yt-before .yt-field input { max-width: 420px; }
+.yt-use-row { display: flex; align-items: center; gap: 8px; }
+.yt-use-row > .hint { flex: 1; }
+.yt-ai.in-use:has([data-use]:not([hidden])) img { outline: 2px solid var(--accent); outline-offset: 1px; }
+#yt-custom-img { width: 100%; aspect-ratio: 16 / 9; display: block; border-radius: 8px; border: 1px solid var(--line); }
 .yt-field { display: flex; flex-direction: column; gap: 4px; }
 .yt-field > span { font-size: 13px; }
 .yt-field textarea, .yt-field input { border-radius: 8px; }
 .yt-upload .yt-row { align-items: center; }
 .yt-sheet { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 10px 12px; font-size: 12.5px; }
 
-/* the series trailer and the search packaging (trailer.py, seo.py), under Uploading it by hand */
+/* the search packaging (seo.py), under Uploading it by hand */
 .yt-promo { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 12px;
   background: var(--panel); padding: 12px 14px; margin-top: 12px; }
 .yt-promo h2 { margin: 0; font-size: 15px; }
 .yt-promo > .hint { margin: 0; }
-.trailer-list { display: flex; flex-direction: column; gap: 8px; }
-.trailer-list:empty { display: none; }
-.trailer-var { display: flex; gap: 10px; align-items: center; border: 1px solid var(--line); border-radius: 8px;
-  padding: 8px 10px; }
-.trailer-var-pics { display: flex; gap: 4px; flex: none; }
-.trailer-var-pics img { width: 46px; height: 64px; object-fit: cover; border-radius: 4px; }
-.trailer-var-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
-.trailer-var-body b { font-weight: 600; }
 .seo-out { display: flex; flex-direction: column; gap: 8px; }
 .seo-field { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .seo-field-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1323,3 +1351,32 @@ textarea.say-text { width: 100%; min-width: 0; resize: vertical; }
 .pk-views { margin-bottom: 2px; }
 /* (a window's scrolling body is focusable, and showModal lands on it before any field: no ring around it) */
 .setup-body:focus { outline: none; }
+
+/* the Hook tab: the opening hook's text edited by hand before it's voiced (index.html) */
+.hook-edit { max-width: 52rem; }
+.hook-edit textarea { width: 100%; box-sizing: border-box; min-height: 10em; }
+.hook-edit .yt-row { margin-top: 8px; align-items: center; }
+.hook-edit #hook-meta { margin-left: auto; }
+
+/* the hook's panels: the picked row on the tab, and the choose-the-panels dialog's grid */
+.hook-picks-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.hook-panels { display: flex; gap: 6px; flex-wrap: wrap; }
+.hook-panel { position: relative; width: 72px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.hook-panel img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: block; }
+.hook-panel b { position: absolute; left: 3px; top: 3px; background: var(--accent, #4f7cff); color: #fff;
+  font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: 8px; }
+.hook-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px;
+  max-height: 55vh; overflow-y: auto; margin: 10px 0; }
+.hook-pick { position: relative; cursor: pointer; border-radius: 8px; overflow: hidden;
+  border: 2px solid var(--line); opacity: .75; }
+.hook-pick:hover { opacity: 1; }
+.hook-pick.on { border-color: var(--accent, #4f7cff); opacity: 1; }
+.hook-pick img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: block; }
+.hook-pick b { position: absolute; left: 4px; top: 4px; background: var(--accent, #4f7cff); color: #fff;
+  font-size: 12px; line-height: 1; padding: 4px 6px; border-radius: 9px; }
+.ch-row.off { opacity: .55; }
+
+/* chapter 0 — the opening hook's editor, inside the chapters card (its row's Open shows it) */
+.hook-box { border-bottom: 1px solid var(--line); padding: 10px 6px 14px; margin-bottom: 4px; }
+.hook-box .chapters-head { margin-bottom: 4px; }
+.hook-box > .hint { display: block; margin: 0 0 10px; }

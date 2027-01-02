@@ -5,7 +5,9 @@ A picture taller than the frame can hold (video.PAN_OVERFLOW) is panned through 
 Here instead: "crop" keeps one frame-high window of it (top, middle, bottom or a chosen spot),
 "split" cuts it into overlapping frame-high slices the scene shows one after another, so the
 whole panel is seen without scrolling, and "parts" keeps the several regions drawn on it in
-its large view, shown in the order drawn. Cropped copies and slices live in the project's crop
+its large view, shown in the order drawn. Parts drawn to play together — {"side": [rects]}
+in the list — are joined into one picture, side by side in the order kept. Cropped copies and
+slices live in the project's crop
 folder, named after the picture and the choice, and reused while it doesn't change — untick
 the option and the panel is back to scrolling, nothing lost (reversible). A picture whose own
 pick was made follows it whatever the project's rule is; "auto" follows the rule.
@@ -79,8 +81,18 @@ def _choice(settings, name: str) -> tuple:
         num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
         if len(pick) == 4 and all(num(v) for v in pick):
             return "rect", [min(1.0, max(0.0, float(v))) for v in pick]
-        parts = [[min(1.0, max(0.0, float(v))) for v in r] for r in pick
-                 if isinstance(r, (list, tuple)) and len(r) == 4 and all(num(v) for v in r)]
+        rect = lambda r: [min(1.0, max(0.0, float(v))) for v in r]
+        ok = lambda r: isinstance(r, (list, tuple)) and len(r) == 4 and all(num(v) for v in r)
+        parts = []
+        for r in pick:
+            if ok(r):
+                parts.append(rect(r))
+            elif isinstance(r, dict):  # joined parts: one shot, side by side in the order kept
+                side = [rect(x) for x in r.get("side") or [] if ok(x)]
+                if len(side) > 1:
+                    parts.append({"side": side})
+                elif side:
+                    parts.append(side[0])
         if parts:
             return "parts", parts
     if isinstance(pick, str) and pick in ("pan", "split", "expand"):
@@ -112,6 +124,26 @@ def _copy_name(src: Path, W: int, H: int, tag: str) -> str:
     digest = hashlib.sha1(json.dumps([VERSION, W, H, tag, stat]).encode()).hexdigest()[:16]
     ext = src.suffix.lower() if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ".jpg"
     return f"{src.stem[:40]}-{digest}{ext}"
+
+
+def _joined(img: np.ndarray, boxes: list) -> np.ndarray:
+    """The picture one drawn part shows: the crop for a single box, or several crops side by
+    side (joined parts), all scaled to the smallest height so none is enlarged blurry, on a
+    dark gutter between them like the page's own gap."""
+    crops = [img[y0:y1, x0:x1] for x0, y0, x1, y1 in boxes]
+    crops = [c for c in crops if c.size]
+    if len(crops) <= 1:
+        return crops[0] if crops else img
+    h = min(c.shape[0] for c in crops)
+    fit = [cv2.resize(c, (max(1, round(c.shape[1] * h / c.shape[0])), h), interpolation=cv2.INTER_AREA)
+           for c in crops]
+    gap = max(6, round(h * 0.015))
+    out = np.full((h, sum(c.shape[1] for c in fit) + gap * (len(fit) - 1), 3), 24, np.uint8)
+    x = 0
+    for c in fit:
+        out[:, x:x + c.shape[1]] = c
+        x += c.shape[1] + gap
+    return out
 
 
 def _save(path: Path, img: np.ndarray):
@@ -157,15 +189,18 @@ def attach(items: list, project_dir: Path, size: tuple, settings: dict, compute:
                 box = (round(l * w), round(t * h), round(r * w), round(b * h))
                 if box[2] - box[0] < 4 or box[3] - box[1] < 4:
                     continue  # a stray click, not a part
-                todo[src] = [(folder / _copy_name(src, W, H, f"r{l:g}t{t:g}r{r:g}b{b:g}"), box)]
+                todo[src] = [(folder / _copy_name(src, W, H, f"r{l:g}t{t:g}r{r:g}b{b:g}"), [box])]
                 continue
             if mode == "parts":  # the parts drawn on it, each a shot of the scene, in order
-                jobs = []
-                for k, (l, t, r, b) in enumerate(pos):
-                    box = (round(l * w), round(t * h), round(r * w), round(b * h))
-                    if box[2] - box[0] < 4 or box[3] - box[1] < 4:
-                        continue  # a stray click, not a part
-                    jobs.append((folder / _copy_name(src, W, H, f"p{k}r{l:g}t{t:g}r{r:g}b{b:g}"), box))
+                jobs = []  # {"side": [...]} entries are one shot: their parts joined side by side
+                for k, part in enumerate(pos):
+                    rects = (part.get("side") or []) if isinstance(part, dict) else [part]
+                    boxes = [(round(l * w), round(t * h), round(r * w), round(b * h))
+                             for l, t, r, b in rects]
+                    boxes = [b for b in boxes if b[2] - b[0] >= 4 and b[3] - b[1] >= 4]
+                    if boxes:
+                        tag = f"p{k}" + "".join(f"r{l:g}t{t:g}r{r:g}b{b:g}" for l, t, r, b in rects)
+                        jobs.append((folder / _copy_name(src, W, H, tag), boxes))
                 if jobs:
                     todo[src] = jobs
                 continue
@@ -182,31 +217,31 @@ def attach(items: list, project_dir: Path, size: tuple, settings: dict, compute:
             jobs = []
             if h > win_h:
                 tops = _spread(h, win_h)
-                jobs = [(folder / _copy_name(src, W, H, f"s{k}of{len(tops)}"), (0, y, w, y + win_h))
+                jobs = [(folder / _copy_name(src, W, H, f"s{k}of{len(tops)}"), [(0, y, w, y + win_h)])
                         for k, y in enumerate(tops)]
             elif w > win_w:
                 lefts = _spread(w, win_w)
-                jobs = [(folder / _copy_name(src, W, H, f"s{k}of{len(lefts)}"), (x, 0, x + win_w, h))
+                jobs = [(folder / _copy_name(src, W, H, f"s{k}of{len(lefts)}"), [(x, 0, x + win_w, h)])
                         for k, x in enumerate(lefts)]
             elif picked and h >= w:
-                jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), b)
+                jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), [b])
                         for k, b in enumerate([(0, 0, w, (h + 1) // 2), (0, h // 2, w, h)])]
             elif picked:
-                jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), b)
+                jobs = [(folder / _copy_name(src, W, H, f"s{k}of2"), [b])
                         for k, b in enumerate([(0, 0, (w + 1) // 2, h), (w // 2, 0, w, h)])]
             todo[src] = jobs
-    missing = [(src, dst, box) for src, jobs in todo.items() for dst, box in jobs if not dst.exists()]
+    missing = [(src, dst, boxes) for src, jobs in todo.items() for dst, boxes in jobs if not dst.exists()]
     if missing and compute:
         folder.mkdir(parents=True, exist_ok=True)
         imgs = {}
 
         def one(job):
-            src, dst, (x0, y0, x1, y1) = job
+            src, dst, boxes = job
             if src not in imgs:
                 imgs[src] = imread(src)
             img = imgs[src]
             if img is not None:
-                _save(dst, img[y0:y1, x0:x1])
+                _save(dst, _joined(img, boxes))
         pool = ThreadPoolExecutor(max(1, workers))
         try:
             for i, f in enumerate([pool.submit(one, job) for job in missing], 1):

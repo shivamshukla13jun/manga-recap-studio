@@ -5,6 +5,7 @@ const ACTIVE = ["queued", "running", "paused"];  // a job in one of these holds 
 let current = null;      // loaded project
 let shown = PAGE;        // how many panel cards are rendered
 let selectedCh = new Set();   // selected chapters (scope for every step); empty = all
+let lastTick = null;          // the chapter row last ticked by hand — Shift+click ticks back to it
 let polling = null;
 let env = null;
 // (an app that doesn't say which system it runs on is on Windows: it was the only one)
@@ -254,6 +255,7 @@ async function openProject(id) {
   if (!current || current.id !== id) {
     shown = PAGE;
     selectedCh = new Set(JSON.parse(localStorage.getItem(`sel:${id}`) || "[]"));
+    lastTick = null;
   }
   current = await fetchProject(id, { fresh: true });
   const ids = new Set(current.chapters.map((c) => c.id));
@@ -727,6 +729,12 @@ function renderSettings() {
   }
   const skip = new Set(current.settings.skip_steps || []);
   document.querySelectorAll("#run-steps input[data-step]").forEach((i) => { i.checked = !skip.has(i.dataset.step); });
+  const hookNow = $("#hook-now");
+  if (hookNow) {
+    const h = hookScenes().map((s) => s.text || "").join(" ").trim();
+    hookNow.textContent = h ? `Now: “${h.length > 160 ? h.slice(0, 160) + "…" : h}”` : "Not written yet — it's written at render, or now with the button.";
+    hookNow.title = h;
+  }
   $("#split-chapters-row").hidden = current.settings.video_split !== "chapters";
   $("#split-hours-row").hidden = current.settings.video_split !== "hours";
   $("#tall-crop-row").hidden = (current.settings.tall_mode || "pan") !== "crop";
@@ -894,7 +902,8 @@ function tallEffective(file) {
 function keptRegions(file, x) {
   const v = tallEffective(file);
   if (Array.isArray(v) && v.length === 4 && typeof v[0] === "number") return [v];
-  if (Array.isArray(v) && v.length && Array.isArray(v[0])) return v;
+  if (Array.isArray(v) && v.length && v.some((e) => Array.isArray(e) || (e && e.side)))
+    return v.flatMap((e) => e && e.side ? e.side : [e]);  // joined parts: every region is kept
   if (v === "pan" || v === "split" || v === "expand") return [];  // expand: it all shows, the sides painted
   const f = Math.min(1, x.win / x.h);  // the kept window's height as a fraction of the picture
   const pos = v === "top" ? 0 : v === "middle" ? 0.5 : v === "bottom" ? 1
@@ -906,7 +915,7 @@ function keptRegions(file, x) {
 function tallBadge(file) {
   const v = (current.settings.tall_picks || {})[file];
   if (v == null || v === "auto") return "tall";
-  return Array.isArray(v) ? (aiPick(file) ? "kept: AI pick" : Array.isArray(v[0]) ? `kept: ${plural(v.length, "part")}` : autoRect(v) ? "auto-fit" : "kept: drawn")
+  return Array.isArray(v) ? (aiPick(file) ? "kept: AI pick" : v.some((e) => Array.isArray(e) || (e && e.side)) ? `kept: ${plural(v.length, "part")}` : autoRect(v) ? "auto-fit" : "kept: drawn")
     : v === "expand" ? "kept: painted" : v === "split" ? "kept: pieces" : v === "pan" ? "kept: scrolls"
     : typeof v === "number" ? `kept: ${v}%` : `kept: ${v}`;
 }
@@ -924,7 +933,7 @@ function tallPickCtl(file, extraTitle) {
     el("option", { value: "bottom" }, "Bottom"),
     el("option", { value: "custom" }, "Spot %"),
     ...(Array.isArray(cur) ? [el("option", { value: "rect" },
-      Array.isArray(cur[0]) ? `${cur.length} drawn parts` : "A drawn part")] : []));
+      cur.some((e) => Array.isArray(e) || (e && e.side)) ? `${cur.length} drawn parts` : "A drawn part")] : []));
   const isNum = typeof cur === "number";
   sel.value = Array.isArray(cur) ? "rect" : isNum ? "custom" : (cur || "auto");
   const num = el("input", { type: "number", class: "tall-pick-num", min: 0, max: 100, step: 1,
@@ -1812,11 +1821,16 @@ function readInput(input) {
   return v;
 }
 
+let settingSaved = Promise.resolve();  // the last project setting's save: a job that reads it waits for this
+
 // A project's panel field is saved as soon as it changes (fields plugins add too: RecapStudio.addProjectSetting).
 function bindProjectInput(input) {
   input.addEventListener("change", async () => {
-    const p = await api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { [input.dataset.key]: readInput(input) } });
+    const save = api(`/api/projects/${current.id}/settings`, { method: "PUT", json: { [input.dataset.key]: readInput(input) } });
+    settingSaved = save.catch(() => {});
+    const p = await save;
     current.settings = p.settings;
+    if (input.closest(".yt-before")) packagingChanged(input.dataset.key);
     if (input.dataset.key === "youtube_safe") renderPanels();
     if (input.dataset.key === "language") render();  // (the Translate step, the translation at Script and voice)
     if (input.closest("#music-box")) renderMusic();
@@ -3625,7 +3639,32 @@ function renderChapters() {
     const head = el("div", { class: "ch-row ch-head" }, pickAll, el("span", {}, "Chapter"),
       el("span", { class: "ch-cell" }, "Pages"), el("span", { class: "ch-cell" }, "Scenes"), el("span", { class: "ch-cell" }, "Script"),
       el("span", { class: "ch-cell" }, "Voice"), el("span", {}), el("span", {}), el("span", {}));
-    box.replaceChildren(head, ...current.chapters.map((c, i) => {
+    // chapter 0 — the opening hook's scenes (the video's own opening, ahead of Chapter 1's title card)
+    const hookOn = current.settings.hook_intro !== false;
+    const hScenes = hookScenes(), hWritten = hScenes.some((s) => (s.text || "").trim());
+    const hVoiced = hScenes.filter((s) => s.audio).length;
+    const hPicks = hScenes.reduce((k, s) => k + ((s.panels || []).length), 0);
+    const hookRow = (!hookOn && !hWritten) ? null : el("div", { class: "ch-row" + (hookOn ? "" : " off") },
+      el("span", {}),  // not a chapter: nothing to tick
+      el("span", { class: "ch-name", title: "The video's spoken opening — scenes ahead of Chapter 1's" }, "0 · Opening hook"),
+      el("span", { class: "ch-cell muted" }, "—"),
+      el("span", { class: "ch-cell", title: hPicks ? `${plural(hPicks, "panel")} you picked, across the scenes` : "Automatic: Chapter 1's scenes, split across them" },
+        hScenes.length || "auto"),
+      el("span", { class: `ch-cell${hWritten ? " done" : ""}` }, hWritten ? "written" : "—"),
+      el("span", { class: `ch-cell${hVoiced && hVoiced === hScenes.length ? " done" : " muted"}`,
+        title: "Voiced per scene on its card, or when the video renders" }, hScenes.length ? `${hVoiced}/${hScenes.length}` : "—"),
+      el("span", { class: "ch-state" },
+        el("span", { class: `pill ${hookOn ? "done" : "todo"}`, title: hookOn ? "Opens the video as chapter 1's own first scenes" : "Off — tick In the video on a hook scene's card, or in Video settings" },
+          hookOn ? "On" : "Off")),
+      el("span", { class: "ch-actions" }),
+      el("button", { type: "button", class: "link ch-open", title: "Open the hook in the script — edit it like a scene", onclick: () => {
+        sceneSel = "hook:0";
+        sceneChapter = "";  // chapter 0 sits ahead of every chapter's list — the filters can't hide it
+        sceneFix = "";
+        showTab("script");
+        renderPanels();
+      } }, "Open"));
+    box.replaceChildren(head, ...(hookRow ? [hookRow] : []), ...current.chapters.map((c, i) => {
       const s = stats[c.id];
       const cell = (n, of, title = "") => el("span", { class: `ch-cell${of && n === of ? " done" : ""}`, title }, of != null ? `${n}/${of}` : String(n));
       const name = el("input", { class: "ch-name", value: c.name, title: c.source || c.source_url || "" });
@@ -3638,9 +3677,18 @@ function renderChapters() {
       const flags = wordingFlags(c);
       return el("div", { class: "ch-row" + (selectedCh.has(c.id) ? " sel" : "") },
         el("input", {
-          type: "checkbox", class: "ch-pick", checked: selectedCh.has(c.id), title: "Tick chapters to work on just those: the main button and One step then run on them",
-          onchange: (e) => {
-            e.target.checked ? selectedCh.add(c.id) : selectedCh.delete(c.id);
+          type: "checkbox", class: "ch-pick", checked: selectedCh.has(c.id),
+          title: "Tick chapters to work on just those: the main button and One step then run on them. " +
+                 "Shift+click: tick (or untick) every chapter from the last one you ticked to here",
+          onclick: (e) => {
+            const on = e.target.checked;
+            if (e.shiftKey && lastTick != null && lastTick !== i) {
+              const a = Math.min(lastTick, i), b = Math.max(lastTick, i);
+              for (const ch of current.chapters.slice(a, b + 1)) selectedCh[on ? "add" : "delete"](ch.id);
+            } else {
+              selectedCh[on ? "add" : "delete"](c.id);
+            }
+            lastTick = i;
             saveChapterSelection();
             shown = PAGE;
             renderChapters(); renderScope(); renderPanels();
@@ -3762,6 +3810,7 @@ async function moveChapter(i, delta) {
   [ids[i], ids[i + delta]] = [ids[i + delta], ids[i]];
   try { await api(`/api/projects/${current.id}/chapters/order`, { method: "PUT", json: { ids } }); }
   catch (e) { return notify(e.message); }
+  lastTick = null;  // a moved row means its number isn't the same stretch-mark any more
   openProject(current.id);
 }
 
@@ -3772,6 +3821,7 @@ async function deleteChapter(c) {
   catch (e) { return notify(e.message); }
   selectedCh.delete(c.id);
   saveChapterSelection();
+  lastTick = null;
   openProject(current.id);
 }
 
@@ -3873,6 +3923,10 @@ async function runSteps(steps, only = null, mode = "missing", extra = {}) {
     v.load();
   }
   try {
+    // the job bar at once — on a big project the server takes seconds to answer /run (it loads the
+    // whole project first), and meanwhile nothing on screen said a click did anything
+    current.job = { status: "queued", steps, progress: 0, created: Date.now() / 1000, message: "" };
+    renderJob();
     current.job = await api(`/api/projects/${current.id}/run`, {
       method: "POST", json: { steps, only, mode, preview: !!extra.preview,
         preview_seconds: extra.preview_seconds || 0, preview_audio: !!extra.preview_audio,
@@ -3881,7 +3935,14 @@ async function runSteps(steps, only = null, mode = "missing", extra = {}) {
     });
     renderJob();
     poll();
-  } catch (e) { notify(e.message); }
+  } catch (e) {
+    // a job already going (409): show its bar instead of only a toast that vanishes
+    try { current.job = (await api(`/api/projects/${current.id}`)).job || null; }
+    catch { current.job = null; }
+    renderJob();
+    if (current.job && ACTIVE.includes(current.job.status)) poll();
+    notify(e.message);
+  }
 }
 
 // How much of a step is already done in the ticked chapters (mirrors the checks in pipeline.py).
@@ -3987,7 +4048,8 @@ document.querySelectorAll(".steps button[data-steps]").forEach((b) =>
     runStep(steps[0]);
   }));
 
-$("#job-cancel").addEventListener("click", () => api(`/api/jobs/${current.job.id}/cancel`, { method: "POST" }));
+$("#job-cancel").addEventListener("click", () => current.job.id &&
+  api(`/api/jobs/${current.job.id}/cancel`, { method: "POST" }));
 $("#job-pause").addEventListener("click", async () => {
   const j = current.job;
   current.job = await api(`/api/jobs/${j.id}/${j.pause ? "resume" : "pause"}`, { method: "POST" });
@@ -4215,16 +4277,32 @@ function renderYouTube() {
   $("#yt-suggest").disabled = busy;
   $("#yt-ai-go").hidden = !yt;
   $("#yt-ai-go").disabled = busy || redrawing;
+  $("#yt-custom-go").hidden = !yt;
+  $("#yt-custom-go").disabled = busy;
   const why = redrawProblem();
   $("#yt-ai-setup").textContent = current.settings.redraw_thumbnail && why ? ` Before it can, ${why}.` : "";
   renderUpload();
-  renderTrailer();
   renderShorts();
   renderSeo();
   if (!yt) return;
-  const src = fileUrl(yt.file, Math.round(yt.created || 0));
+  const src = fileUrl(yt.drawn || yt.file, Math.round(yt.created || 0));
   $("#yt-thumb").src = src;
   $("#yt-thumb-link").href = src;
+  const use = usedThumb(yt);
+  for (const b of document.querySelectorAll(".yt-pic-col [data-use]")) {
+    const on = b.dataset.use === use;
+    b.textContent = on ? "In use" : "Use this one";
+    b.disabled = on;
+    b.closest("figure").classList.toggle("in-use", on);
+    b.hidden = !yt.ai && !yt.custom;  // (one thumbnail: nothing to choose)
+  }
+  $("#yt-custom").hidden = !yt.custom;
+  if (yt.custom) {
+    const own = fileUrl(yt.custom.file, Math.round(yt.custom.created || 0));
+    $("#yt-custom-img").src = own;
+    $("#yt-custom-link").href = own;
+    $("#yt-custom-by").textContent = "Your own picture." + (yt.custom.cropped ? " Its edges were cut to fit 16:9." : "");
+  }
   $("#yt-ai").hidden = !yt.ai;
   if (yt.ai) {
     const ai = fileUrl(yt.ai.file, Math.round(yt.ai.created || 0));
@@ -4253,6 +4331,42 @@ function renderYouTube() {
       onclick: () => togglePicture(x.id) })));
   $("#yt-by").textContent = yt.by ? `Suggested by ${yt.by}.` : "";
 }
+
+// The thumbnail that goes up with the video (as youtube.chosen has it)
+const usedThumb = (yt) => [yt.use, "custom", "ai"].find((k) => k === "drawn" || (k && yt[k])) || "drawn";
+
+// One of the choices above the thumbnail changed: what's on the page follows it
+function packagingChanged(key) {
+  if (!current.youtube) return;
+  if (key === "youtube_chapters") { uploadSig = ""; renderYouTube(); }
+  else if (key.startsWith("thumb_") && !(current.job && ACTIVE.includes(current.job.status))) redrawThumb();
+}
+
+async function changeThumb(path, init) {
+  const pid = current.id;
+  try {
+    const p = await api(`/api/projects/${pid}/youtube/${path}`, init);
+    if (!current || current.id !== pid) return;
+    current.youtube = p.youtube;
+    uploadSig = "";  // the sheet names the file to attach
+    renderYouTube();
+  } catch (e) { notify(e.message); }
+}
+document.querySelectorAll(".yt-pic-col [data-use]").forEach((b) => b.addEventListener("click", () =>
+  changeThumb("use", { method: "POST", json: { which: b.dataset.use } })));
+$("#yt-custom-go").addEventListener("click", () => $("#yt-custom-file").click());
+$("#yt-custom-file").addEventListener("change", (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  const fd = new FormData();
+  fd.append("file", f, f.name);
+  changeThumb("custom", { method: "POST", body: fd });
+});
+$("#yt-custom-remove").addEventListener("click", async () => {
+  if (await ask("Take your picture off?", "The app's copy of it is deleted, and the other thumbnail is used again. Your own file stays where it is.",
+    { ok: "Take it off", danger: true })) changeThumb("custom", { method: "DELETE" });
+});
 
 // a picture clicked: in or out of the thumbnail (one or two; a third takes the second's place)
 function togglePicture(id) {
@@ -4316,45 +4430,12 @@ async function copyField(btn, text, label = "Copy") {
 $("#yt-copy").addEventListener("click", (e) => copyField(e.currentTarget, $("#yt-title").value));
 $("#yt-redraw").addEventListener("click", () => redrawThumb());
 $("#yt-text").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); redrawThumb(); } });
-$("#yt-suggest").addEventListener("click", () => {
+$("#yt-suggest").addEventListener("click", async () => {
   if (!current.panels.some((x) => (x.narration || "").trim())) {
     return notify("The title is suggested from the story: write the script first.", "No script yet");
   }
+  await settingSaved;
   runSteps(["title"], null, "redo");
-});
-
-// ---- the series trailer (trailer.py) and the search packaging (seo.py) ----
-
-function renderTrailer() {
-  const t = current.trailer || {}, busy = !!(current.job && ACTIVE.includes(current.job.status));
-  const variants = t.variants || [], vid = t.video, byId = new Map(current.panels.map((x) => [x.id, x]));
-  $("#trailer-write").textContent = variants.length ? "Write the scripts again" : "Write trailer scripts";
-  $("#trailer-write").disabled = busy;
-  $("#trailer-list").replaceChildren(...variants.map((v, i) => el("div", { class: "trailer-var" },
-    el("div", { class: "trailer-var-pics" }, ...(v.lines || []).slice(0, 4).map((l) => {
-      const x = byId.get(l.panel);
-      return x ? el("img", { src: fileUrl(`panels/${x.file}`), loading: "lazy" }) : null;
-    }).filter(Boolean)),
-    el("div", { class: "trailer-var-body" },
-      el("b", {}, `Version ${i + 1} — “${v.hook}”`),
-      el("span", { class: "muted" }, `${plural((v.lines || []).length, "beat")} · about ${Math.round(v.seconds || 0)} s` +
-        (vid && vid.variant === i ? " · rendered" : ""))),
-    el("button", { class: "primary small", disabled: busy, onclick: () =>
-      runSteps(["trailer"], null, "missing", { options: { trailer_variant: i } }) },
-      vid && vid.variant === i ? "Render it again" : "Render this trailer"))));
-  $("#trailer-link").hidden = !vid;
-  if (vid) {
-    $("#trailer-link").href = fileUrl(encodeURI(vid.video), vid.time);
-    $("#trailer-link").textContent = `${vid.video.split("/").pop()} · ${lengthText(vid.seconds || 0)}`;
-  }
-  $("#trailer-note").textContent = t.by ? `Scripts by ${t.by}.` : "";
-}
-
-$("#trailer-write").addEventListener("click", () => {
-  if (!current.panels.some((x) => (x.narration || "").trim())) {
-    return notify("The trailer is written from the story: write the script first.", "No script yet");
-  }
-  runSteps(["trailer"], null, "missing");
 });
 
 // ---- the Shorts tab (pipeline.run_shorts): the video as Shorts, always in portrait ----
@@ -4391,6 +4472,12 @@ async function saveYoutube(fields) {
   } catch (e) { notify(e.message); }
 }
 
+// A description as it goes up: without the chapter list an older suggestion has in it, when the project wants none
+// (as youtube.without_chapters has it)
+const shownDescription = (text) => current.settings.youtube_chapters ? text || "" : (text || "").split("\n")
+  .filter((x) => !x.includes("{chapters}") && !/^\s*chapter list:?\s*$/i.test(x) && !/^\s*(\d+:)?\d{1,2}:\d\d\s+\S/.test(x))
+  .join("\n").replace(/\n{3,}/g, "\n\n").trim();
+
 function renderSeo() {
   const seo = current.seo, busy = !!(current.job && ACTIVE.includes(current.job.status)), out = $("#seo-out");
   out.hidden = !seo;
@@ -4399,7 +4486,9 @@ function renderSeo() {
   $("#seo-note").textContent = !seo || !seo.by ? "" : `Researched by ${seo.by}` + (seo.market
     ? `, from ${plural(seo.market.videos, "video")} YouTube's search shows for ${seo.market.queries.map((q) => `“${q}”`).join(", ")}.`
     : seo.market_problem ? `, without YouTube's search: ${seo.market_problem}`
-    : ", without YouTube's search (it needs the Post to YouTube plugin, with your channel connected).");
+    : ", without YouTube's search results (they need the Post to YouTube plugin, with your channel connected).")
+    + ((seo.searches || []).length ? ` It was given ${plural(seo.searches.length, "phrase")} people type into YouTube's search.` : "")
+    + (seo.reviewed ? " The writer then edited its own draft." : seo.review_problem ? ` The second look at the draft failed: ${seo.review_problem}` : "");
   if (!seo) return;
   const noYt = !current.youtube;  // applying needs the suggestion to put it on — Suggest a title first
   const apply = (label, title, fields) => el("button", { class: "ghost small", disabled: noYt,
@@ -4412,20 +4501,24 @@ function renderSeo() {
     el("div", { class: "yt-row" }, apply("Use the title, description and tags", "Put all three on the video",
       { title: seo.title, description: seo.description, tags: seo.tags })),
     field("A search-first title", seo.title, apply("Use it", "Use this as the video's title", { title: seo.title })),
-    field("Description", seo.description,
+    field("Description", shownDescription(seo.description),
           apply("Use it", "Use this as the video's description", { description: seo.description })),
     field("Tags", (seo.tags || []).join(", "), apply("Use them", "Use these as the video's tags", { tags: seo.tags })),
     field("Thumbnail brief", (seo.thumbnail?.concept || "") +
           (seo.thumbnail?.text ? ` Words on it: “${seo.thumbnail.text}”` : "")),
     (seo.hashtags || []).length ? field("Hashtags (in the description)", seo.hashtags.join(" ")) : null,
     (seo.keywords || []).length ? field("Search terms it expects", seo.keywords.join(", ")) : null,
+    (seo.searches || []).length ? el("details", { class: "seo-field" },
+      el("summary", {}, `What people type into YouTube's search (${seo.searches.length})`),
+      el("div", { class: "seo-field-val" }, seo.searches.join("\n"))) : null,
     seo.notes ? el("p", { class: "hint seo-notes" }, seo.notes) : null].filter(Boolean));
 }
 
-$("#seo-go").addEventListener("click", () => {
+$("#seo-go").addEventListener("click", async () => {
   if (!current.panels.some((x) => (x.narration || "").trim())) {
     return notify("The packaging is researched from the story: write the script first.", "No script yet");
   }
+  await settingSaved;
   runSteps(["seo"], null, "missing");
 });
 
@@ -4437,7 +4530,8 @@ function renderUpload() {
   $("#yt-upload").hidden = !yt;
   if (!yt) { uploadData = null; uploadSig = ""; renderUploadSheet(); return; }
   if (document.activeElement !== $("#yt-series")) $("#yt-series").value = current.series_desc || "";
-  if (document.activeElement !== $("#yt-desc")) $("#yt-desc").value = yt.description || "";
+  if (document.activeElement !== $("#yt-desc")) $("#yt-desc").value = shownDescription(yt.description);
+  $("#yt-desc-chapters").hidden = !current.settings.youtube_chapters;
   if (document.activeElement !== $("#yt-tags")) $("#yt-tags").value = (yt.tags || []).join(", ");
   $("#yt-desc").placeholder = yt.description ? "" : "None was suggested — Suggest again, or write it here.";
   $("#yt-tags").placeholder = (yt.tags || []).length ? "" : "manhwa recap, recap, manga, …";
@@ -4570,8 +4664,13 @@ async function deletePieces(ids, title, extra = "") {
   try { await api(`/api/projects/${current.id}/panels/delete`, { method: "POST", json: { ids } }); }
   catch (e) { return notify(e.message); }
   blankIds = null;
+  turnedIds = null; turnedDegs = {};
   openProject(current.id);
 }
+
+// The Turned pieces scan's results: the pieces its lettering says are the wrong way up, each with the
+// quarter-turn it needs (null: not scanned yet)
+let turnedIds = null, turnedDegs = {};
 
 // The lines of the scene a piece would join into (the one above, used in the video) and of the piece's own scene
 function joinPair(panelId) {
@@ -4598,11 +4697,60 @@ async function setJoined(panelId, joined) {
   openProject(current.id);
 }
 
-// A piece's picture a quarter-turn on: the saved image turns, so the video and every view of it show it the new way
-async function rotatePiece(p, degrees = 90) {
-  try { await api(`/api/projects/${current.id}/panels/${p.id}/rotate`, { method: "POST", json: { degrees } }); }
-  catch (e) { return notify(e.message); }
-  openProject(current.id);
+// An img's picture turned on this page only — the instant preview of a turn while the server
+// saves the real file turned (the img's own pixels, drawn onto a rotated canvas)
+function turnedImg(img, degrees) {
+  if (!img || !img.naturalWidth) return;
+  const d = ((degrees % 360) + 360) % 360, w = img.naturalWidth, h = img.naturalHeight;
+  const cv = document.createElement("canvas");
+  cv.width = d % 180 ? h : w; cv.height = d % 180 ? w : h;
+  const ctx = cv.getContext("2d");
+  ctx.translate(cv.width / 2, cv.height / 2);
+  ctx.rotate(d * Math.PI / 180);
+  ctx.drawImage(img, -w / 2, -h / 2);
+  img.src = cv.toDataURL("image/jpeg", 0.92);
+}
+
+// A box [l, t, r, b] of fractions turned with its picture — mirrors server._turned
+const turnBox = (r, degrees) => {
+  const d = ((degrees % 360) + 360) % 360, [l, t, rr, b] = r;
+  if (d === 90) return [1 - b, l, 1 - t, rr];
+  if (d === 180) return [1 - rr, 1 - b, 1 - l, 1 - t];
+  return [t, 1 - rr, b, 1 - l];
+};
+
+// A drawn part (tall_picks/expand_picks) turned with its picture — mirrors server._turned_pick
+const turnPick = (v, degrees) => {
+  if (!Array.isArray(v)) return v;
+  if (v.length === 4 && v.every((z) => typeof z === "number")) return turnBox(v, degrees);
+  return v.map((e) => Array.isArray(e && e.side) ? { ...e, side: e.side.map((r) => turnBox(r, degrees)) }
+    : Array.isArray(e) && e.length === 4 ? turnBox(e, degrees) : e);
+};
+// this page's copy of the picture's drawn parts, turned to match what the server just did to them
+function turnPicks(file, degrees) {
+  for (const key of ["tall_picks", "expand_picks"]) {
+    const m = (current.settings || {})[key];
+    if (m && m[file] != null && m[file] !== "auto") m[file] = turnPick(m[file], degrees);
+  }
+}
+
+// A piece's picture a quarter-turn on: its preview turns at once, and the saved image turns, so the
+// video and every view of it show it the new way
+async function rotatePiece(p, degrees = 90, img = null) {
+  turnedImg(img, degrees);
+  let u;
+  try { u = await api(`/api/projects/${current.id}/panels/${p.id}/rotate`, { method: "POST", json: { degrees } }); }
+  catch (e) {
+    if (img) img.src = fileUrl(`panels/${p.file}`);
+    return notify(e.message);
+  }
+  const i = current.panels.findIndex((x) => x.id === p.id);
+  if (i >= 0) current.panels[i] = u;
+  turnPicks(p.file, degrees);
+  if (turnedIds) turnedIds.delete(p.id);  // (turned by hand or by its tag: no longer flagged)
+  delete turnedDegs[p.id];
+  current.panels_rev = Date.now();  // the caches and picture urls refetch the turned picture
+  renderPanels();
 }
 
 // A piece's picture swapped for an image file you pick (the old one is kept: Put the old picture back)
@@ -4695,10 +4843,15 @@ function sceneCard(g, n, firstInChapter, nextScene) {
     if (!left.includes(p)) return pieces.append(el("div", { class: "piece-on" }, shown, tallCtl,
       sceneFix === "blank" && blankIds && blankIds.has(p.id)
         ? el("span", { class: "piece-tag" }, "empty") : null,
+      turnedIds && turnedIds.has(p.id)
+        ? el("button", { class: "piece-tag turn-tag", type: "button",
+            title: `Its lettering reads ${turnedDegs[p.id] || "a quarter-turn"}° off — click to turn the picture the right way`,
+            onclick: () => rotatePiece(p, turnedDegs[p.id] || 90, img) },
+          `⟳ ${turnedDegs[p.id] || "?"}°`) : null,
       el("button", { type: "button", class: "piece-rot small", title: "Turn this piece a quarter-turn — the video shows it turned too",
-        onclick: () => rotatePiece(p) }, "⟳"),
+        onclick: () => rotatePiece(p, 90, img) }, "⟳"),
       el("button", { type: "button", class: "piece-rot ccw small", title: "Turn it back a quarter-turn",
-        onclick: () => rotatePiece(p, -90) }, "⟲"),
+        onclick: () => rotatePiece(p, -90, img) }, "⟲"),
       el("button", { type: "button", class: "piece-rot r3 small", title: "Replace this piece's picture with an image from your PC — a better frame, a fix for a bad cut (the old one is kept)",
         onclick: () => replacePicture(p) }, "⇪"),
       el("button", { type: "button", class: "piece-rot r4 small", title: "Copy this picture's file path — find the file on your PC by hand",
@@ -4837,6 +4990,24 @@ function sceneCard(g, n, firstInChapter, nextScene) {
   c.append(headRow, el("div", { class: "scene-body" }, pieces,
     el("div", { class: "fields" }, el("span", { class: "field-head" }, "Narration"), narration, line, pendNote, voiceRow, say)));
   return c;
+}
+
+// The inspector beside a chapter-0 scene's card — what the hook is, its state, the way into its panels.
+function hookInspector() {
+  const box = $("#scene-inspector");
+  box.hidden = tab !== "script";
+  const h = current.hook || {}, on = current.settings.hook_intro !== false;
+  const k = hookSelIndex(), sc = hookScenes()[k] || {}, n = hookScenes().length;
+  const section = (title, ...kids) => el("section", { class: "si-section" }, el("h3", {}, title), ...kids);
+  box.replaceChildren(
+    section("The opening hook",
+      el("div", {}, `Chapter 0 — ${plural(n, "scene")}, the video's spoken opening ahead of Chapter 1's title card. ` +
+        "Each scene carries its own line and voice, played cinematically."),
+      el("div", {}, on ? "In the video: on." : "In the video: off — tick it on the card.")),
+    section("This scene's panels",
+      el("div", {}, (sc.panels || []).length ? `${plural(sc.panels.length, "panel")} picked, played in this order.` : "Automatic: its share of Chapter 1's scenes, in the order its video shows them."),
+      el("button", { type: "button", class: "link", onclick: () => openHookPicks(k) }, "Choose the panels…")),
+    el("h2", { class: "inspector-title si-project" }, "This project"));
 }
 
 // A chapter's narration as one text, to read through (This scene → The whole chapter)
@@ -5150,25 +5321,146 @@ function lightbox(src, panelId = null) {
     preview.hidden = false;
   };
   const describePick = (v) => v == null || v === "auto" ? "the project's setting"
-    : Array.isArray(v) ? (Array.isArray(v[0]) ? `${plural(v.length, "part")}, in the order drawn` : "the part drawn on it")
+    : Array.isArray(v) ? (v.some((x) => Array.isArray(x) || (x && x.side))
+      ? `${plural(v.length, "part")}, in the order drawn` + (v.some((x) => x && x.side) ? " — joined parts play side by side" : "")
+      : "the part drawn on it")
     : v === "expand" ? "its sides painted to the frame's shape"
     : v === "split" ? "cut into pieces" : v === "pan" ? "scrolled through" : typeof v === "number" ? `${v}% from the top` : `the ${v}`;
   const cropStatus = el("span", { class: "crop-status" });
-  const parts = [];  // the parts marked so far, [l,t,r,b] fractions, in the order the scene shows them
-  const refreshUse = () => { useBtn.textContent = parts.length ? `Use these ${parts.length} parts, in order` : "Use this part"; };
+  const parts = [];  // the shots marked so far, in the order the scene shows them: each [l,t,r,b] fractions, or {side:[rects]} — joined parts playing side by side as one shot
+  const partsRail = el("div", { class: "parts-rail", hidden: true });  // the same parts, side of the picture
+  const rectsOf = (e) => e.side || [e];
+  const refreshUse = () => {
+    const pics = parts.reduce((s, e) => s + rectsOf(e).length, 0);
+    useBtn.textContent = parts.length ? `Use these ${plural(parts.length, "part")}, in order` +
+      (pics > parts.length ? ` (${pics} pictures, joined ones side by side)` : "") : "Use this part";
+  };
+  const partCanvas = (entry) => {  // the shot's picture: its part's crop, or joined parts side by side
+    const th = el("canvas", { class: "part-thumb" });
+    if (!img.naturalWidth) return th;
+    const crops = rectsOf(entry).map((r) => [r[0] * img.naturalWidth, r[1] * img.naturalHeight,
+      Math.max(1, Math.round((r[2] - r[0]) * img.naturalWidth)),
+      Math.max(1, Math.round((r[3] - r[1]) * img.naturalHeight))]);
+    if (crops.length === 1) {
+      const [x, y, w, h] = crops[0];
+      th.width = w; th.height = h;
+      th.getContext("2d").drawImage(img, x, y, w, h, 0, 0, w, h);
+      return th;
+    }
+    const h = Math.min(...crops.map((c) => c[3])), gap = Math.max(2, Math.round(h * 0.015));
+    const ws = crops.map((c) => Math.max(1, Math.round(c[2] * h / c[3])));
+    th.width = ws.reduce((a, b) => a + b, 0) + gap * (crops.length - 1); th.height = h;
+    const ctx = th.getContext("2d");
+    ctx.fillStyle = "#181818"; ctx.fillRect(0, 0, th.width, th.height);
+    let x = 0;
+    crops.forEach((c, k) => { ctx.drawImage(img, c[0], c[1], c[2], c[3], x, 0, ws[k], h); x += ws[k] + gap; });
+    return th;
+  };
+  const zoomPart = (i) => {  // the part clicked or just dropped, enlarged in the bar's preview
+    if (!parts[i]) return;
+    const th = partCanvas(parts[i]);
+    if (!th.width) return;
+    preview.width = th.width; preview.height = th.height;
+    preview.getContext("2d").drawImage(th, 0, 0);
+    preview.hidden = false;
+  };
+  const railItem = (entry, i) => {
+    const it = el("div", { class: "part-item" + (entry.side ? " joined" : ""), draggable: "true",
+      title: `Part ${i + 1}${entry.side ? ` — ${entry.side.length} pictures joined, side by side` : ""} — drag it up or down to change the order, click it to see it bigger` },
+      el("span", { class: "part-no" }, `${i + 1}`), partCanvas(entry),
+      i > 0 ? el("button", { class: "part-join", title: `Join it with part ${i} — one shot, its pictures side by side`,
+        onclick: (e) => { e.stopPropagation(); joinParts(i - 1, i); } }, "⇄ join") : null,
+      entry.side ? el("button", { class: "part-join", title: "Unjoin — its pictures play one after another again",
+        onclick: (e) => { e.stopPropagation(); unjoinPart(i); } }, "unjoin") : null);
+    it.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/part", String(i)); e.dataTransfer.effectAllowed = "move"; it.classList.add("dragging"); });
+    it.addEventListener("dragend", () => it.classList.remove("dragging"));
+    it.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; it.classList.add("over"); });
+    it.addEventListener("dragleave", () => it.classList.remove("over"));
+    it.addEventListener("drop", (e) => {
+      e.preventDefault(); it.classList.remove("over");
+      const from = +e.dataTransfer.getData("text/part");
+      if (from !== i) {
+        const [m] = parts.splice(from, 1);
+        parts.splice(i, 0, m);
+        drawParts(); refreshUse();
+        zoomPart(i);  // the dropped part, bigger, so the new order can be checked
+        const cell = partsRail.children[i];
+        if (cell) { cell.classList.remove("pop"); void cell.offsetWidth; cell.classList.add("pop"); }
+      }
+    });
+    it.addEventListener("click", () => zoomPart(i));
+    return it;
+  };
+  const joinParts = (a, b) => {  // shot b joins shot a — one shot, a's pictures on the left, b's on the right
+    parts.splice(a, 2, { side: [...rectsOf(parts[a]), ...rectsOf(parts[b])].map((r) => [...r]) });
+    drawParts(); refreshUse(); zoomPart(a);
+    cropStatus.textContent = `Joined — part ${a + 1} now shows its pictures side by side.`;
+  };
+  const unjoinPart = (i) => {
+    parts.splice(i, 1, ...parts[i].side.map((r) => [...r]));
+    drawParts(); refreshUse();
+  };
   const drawParts = () => {  // the parts marked, numbered in the order the scene shows them
     frame.querySelectorAll(".bbox.part").forEach((b) => b.remove());
-    parts.forEach((r, i) => frame.append(el("span", { class: "bbox part", style: boxStyle(r),
-      title: `Part ${i + 1} of ${parts.length} — the scene shows the parts in this order` },
-      el("span", { class: "bbox-no" }, `${i + 1}`),
-      el("span", { class: "bbox-x", title: "Remove this part", onpointerdown: (e) => e.stopPropagation(),
-        onclick: () => { parts.splice(i, 1); drawParts(); refreshUse(); } }, "✕"))));
+    parts.forEach((entry, i) => {
+      rectsOf(entry).forEach((r, j) => {
+        const bx = el("span", { class: "bbox part" + (entry.side ? " joined" : ""), style: boxStyle(r),
+          title: `Part ${i + 1} of ${parts.length}${entry.side ? " — joined pictures play side by side" : ""} — drag it to move it, a corner to resize it; the scene shows the parts in this order` },
+          el("span", { class: "bbox-no" }, `${i + 1}`),
+          el("span", { class: "bbox-x", title: "Remove this part", onpointerdown: (e) => e.stopPropagation(),
+            onclick: () => {
+              if (entry.side) {  // a joined part short of pictures is just a part again
+                entry.side.splice(j, 1);
+                if (!entry.side.length) parts.splice(i, 1);
+                else if (entry.side.length < 2) parts[i] = entry.side[0];
+              } else parts.splice(i, 1);
+              drawParts(); refreshUse();
+            } }, "✕"),
+          ...["nw", "ne", "sw", "se"].map((c) => el("span", { class: `bbox-handle ${c}`, "data-corner": c })));
+        bx.addEventListener("pointerdown", (e) => {  // move it, or resize from a corner
+          if (e.target.closest(".bbox-x")) return;
+          e.stopPropagation(); e.preventDefault();
+          const corner = e.target.dataset.corner || "", from = [e.clientX, e.clientY], orig = [...r];
+          bx.setPointerCapture(e.pointerId);
+          bx.classList.add("moving");
+          const move = (ev) => {
+            const w = img.clientWidth, h = img.clientHeight;
+            const dx = (ev.clientX - from[0]) / w, dy = (ev.clientY - from[1]) / h;
+            let [l, t, rr, bb] = orig;
+            if (!corner) {  // the whole box, kept inside the picture
+              const pw = rr - l, ph = bb - t;
+              l = Math.min(Math.max(l + dx, 0), 1 - pw); t = Math.min(Math.max(t + dy, 0), 1 - ph);
+              rr = l + pw; bb = t + ph;
+            } else {
+              if (corner.includes("w")) l = Math.min(Math.max(l + dx, 0), rr - 0.01);
+              if (corner.includes("e")) rr = Math.max(Math.min(rr + dx, 1), l + 0.01);
+              if (corner.includes("n")) t = Math.min(Math.max(t + dy, 0), bb - 0.01);
+              if (corner.includes("s")) bb = Math.max(Math.min(bb + dy, 1), t + 0.01);
+            }
+            r[0] = l; r[1] = t; r[2] = rr; r[3] = bb;
+            bx.setAttribute("style", boxStyle(r));
+          };
+          const up = () => {
+            bx.classList.remove("moving");
+            bx.removeEventListener("pointermove", move);
+            bx.removeEventListener("pointerup", up);
+            zoomPart(i);
+            partsRail.replaceChildren(...parts.map((x, k) => railItem(x, k)));  // thumbs track the moved box
+          };
+          bx.addEventListener("pointermove", move);
+          bx.addEventListener("pointerup", up);
+        });
+        frame.append(bx);
+      });
+    });
+    partsRail.replaceChildren(...parts.map((x, k) => railItem(x, k)));
+    partsRail.hidden = mode !== "crop" || !parts.length;
   };
   const useBtn = el("button", { class: "primary", onclick: async () => {
     const w = img.clientWidth, h = img.clientHeight;
     if (parts.length) {
       if (box) { cropStatus.textContent = "Add the part you drew first (or drag over empty space to drop it)."; return; }
-      await saveTallPick(panel.file, parts.map((r) => [...r]));
+      await saveTallPick(panel.file, parts.map((e) => e.side ? { side: e.side.map((r) => [...r]) } : [...r]));
       cropStatus.textContent = `Kept: ${plural(parts.length, "part")}, shown in order.`;
     } else if (box) {
       await saveTallPick(panel.file, [box[0] / w, box[1] / h, box[2] / w, box[3] / h]);
@@ -5252,6 +5544,11 @@ function lightbox(src, panelId = null) {
       parts.length = 0; drawParts(); refreshUse();
       cropStatus.textContent = "Cut into pieces the scene shows in turn.";
     } }, "Cut it into pieces"),
+    el("button", { class: "ghost", title: "Drop the parts marked and the box being drawn, then mark the parts over the whole picture again", onclick: () => {
+      parts.length = 0; box = null; rect.hidden = true; preview.hidden = true;
+      drawParts(); refreshUse();
+      cropStatus.textContent = "Cleared — drag over the whole picture to mark the parts again.";
+    } }, "Start over"),
     el("button", { class: "ghost", onclick: async () => {
       await saveTallPick(panel.file, "auto");
       parts.length = 0; drawParts(); refreshUse();
@@ -5259,10 +5556,44 @@ function lightbox(src, panelId = null) {
       box = null; rect.hidden = true; preview.hidden = true;
     } }, "Undo"),
     el("button", { class: "ghost", onclick: () => close() }, "Close"), cropStatus);
+  // a piece sideways in the comic: turn it here, over the picture itself — the preview turns at
+  // once, then the file is saved turned (its boxes and drawn parts turn with it on the server)
+  const turn = (degrees) => async () => {
+    const statusEl = mode === "box" ? boxStatus : mode === "crop" ? cropStatus : status;
+    turnedImg(img, degrees);
+    let u;
+    try { u = await api(`/api/projects/${current.id}/panels/${panelId}/rotate`, { method: "POST", json: { degrees } }); }
+    catch (e) {
+      img.src = fileUrl(`panels/${panel.file}`);
+      statusEl.textContent = e.message;
+      return;
+    }
+    const i = current.panels.findIndex((x) => x.id === u.id);
+    if (i >= 0) current.panels[i] = u;
+    turnPicks(panel.file, degrees);
+    if (turnedIds) turnedIds.delete(panelId);
+    delete turnedDegs[panelId];
+    current.panels_rev = Date.now();
+    list = (u.cover || []).map((c) => ({ ...c }));  // the boxes, in the turned picture's places
+    box = null; rect.hidden = true; preview.hidden = true;
+    parts.length = 0; drawParts(); refreshUse();
+    img.src = fileUrl(`panels/${panel.file}`, Date.now());
+    drawBoxes();
+    statusEl.textContent = `Turned a quarter-turn ${degrees > 0 ? "right" : "left"} — the video and every view show it that way.`;
+  };
+  const addTurns = (bar, st) => {
+    bar.insertBefore(el("button", { class: "ghost", title: "Turn the picture a quarter-turn to the left",
+      onclick: turn(-90) }, "⟲ Turn"), st);
+    bar.insertBefore(el("button", { class: "ghost", title: "Turn the picture a quarter-turn to the right — the video shows it turned too",
+      onclick: turn(90) }, "⟳ Turn"), st);
+  };
+  addTurns(pictureBar, status);
+  addTurns(cropBar, cropStatus);
   const switchTo = (m) => () => { mode = m; pictureBar.hidden = m !== "picture"; boxBar.hidden = m !== "box"; cropBar.hidden = m !== "crop"; drawBoxes(); drawParts(); };
   const boxBar = el("div", { class: "crop-bar" }, el("span", {}, "Drag over what the video should cover. ✕ removes a box."),
     named.length ? el("button", { class: "ghost", onclick: switchTo("picture") }, "Cut out a character picture instead") : null,
     el("button", { class: "ghost", onclick: () => close() }, "Close"), boxStatus);
+  addTurns(boxBar, boxStatus);
   // any piece can keep drawn part(s), not only tall ones — offer it from the other bars too
   pictureBar.prepend(el("button", { class: "ghost", onclick: switchTo("crop") }, "Crop the part it shows"));
   boxBar.prepend(el("button", { class: "ghost", onclick: switchTo("crop") }, "Crop the part it shows"));
@@ -5279,8 +5610,8 @@ function lightbox(src, panelId = null) {
         Object.assign(rect.style, { left: `${box[0]}px`, top: `${box[1]}px`, width: `${box[2] - box[0]}px`, height: `${box[3] - box[1]}px` });
         rect.hidden = false;
         if (mode === "crop") showCrop();
-      } else if (Array.isArray(cur) && cur.length && Array.isArray(cur[0])) {
-        parts.splice(0, parts.length, ...cur.map((r) => [...r]));
+      } else if (Array.isArray(cur) && cur.length && cur.some((x) => Array.isArray(x) || (x && x.side))) {
+        parts.splice(0, parts.length, ...cur.map((r) => r && r.side ? { side: r.side.map((x) => [...x]) } : [...r]));
         drawParts(); refreshUse();
       }
       if (mode === "crop") cropStatus.textContent = `Now: ${describePick(cur ?? "auto")}.`;
@@ -5288,7 +5619,8 @@ function lightbox(src, panelId = null) {
     img.addEventListener("load", showSavedPick);
     requestAnimationFrame(showSavedPick);  // a cached picture doesn't fire load
   }
-  const lb = el("div", { class: "lightbox cropping" }, frame, cropBar, boxBar, pictureBar);
+  const lb = el("div", { class: "lightbox cropping" },
+    el("div", { class: "crop-main" }, frame, partsRail), cropBar, boxBar, pictureBar);
   lb.addEventListener("click", (e) => { if (e.target === lb) close(); });
   const close = overlay(lb);
   lb.parentElement.addEventListener("close", renderPanels);  // the scene's pick control shows the new pick
@@ -5331,6 +5663,155 @@ function sceneItem(g, n, first) {
   return el("li", { class: first ? "first-in-chapter" : "" }, item);
 }
 
+// Chapter 0's scenes (mirrors hook.scenes_of): the record's "scenes", or an older record's single text
+// as its first scene — each a line of its own with its panels and voice.
+function hookScenes() {
+  const h = current.hook || {};
+  if (Array.isArray(h.scenes)) return h.scenes.filter((s) => s && typeof s === "object");
+  return (h.text || "").trim() ? [{ text: h.text, panels: h.panels || [] }] : [];
+}
+
+// The automatic pool the hook's scenes draw from (pipeline._hook_picks): chapter 1's own scenes in the
+// order its video shows them — later chapters fill in only when chapter 1 gives nothing.
+function hookAutoPicks() {
+  const first = current.chapters[0] && current.chapters[0].id;
+  const out = displayGroups(current.panels.filter((x) => x.chapter === first))
+    .map((g) => g.find((x) => x.enabled !== false)).filter(Boolean).slice(0, 8);
+  if (out.length) return out;
+  for (const ch of current.chapters.slice(0, 5)) {
+    const g = displayGroups(current.panels.filter((x) => x.chapter === ch.id)).find((g) => g[0].enabled !== false);
+    if (g) out.push(g[0]);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+// A hook scene's panels (pipeline._scene_picks): its picks in order, or its share of the pool.
+function hookPanels(k = 0) {
+  const sc = hookScenes()[k] || {};
+  const byId = new Map(current.panels.map((x) => [x.id, x]));
+  const picked = (sc.panels || []).map((id) => byId.get(id)).filter((x) => x && x.enabled !== false);
+  if (picked.length) return picked;
+  const pool = hookAutoPicks(), n = Math.max(1, hookScenes().length);
+  const slice = pool.slice(Math.floor(k * pool.length / n), Math.floor((k + 1) * pool.length / n));
+  return slice.length ? slice : pool.slice(k, k + 1);
+}
+
+// a hook scene's selector key in sceneSel
+const hookSel = () => typeof sceneSel === "string" && sceneSel.startsWith("hook:");
+const hookSelIndex = () => parseInt(String(sceneSel).slice(5), 10) || 0;
+
+// Chapter 0's entries in the scene list — one per hook scene, opening in the same card as a scene.
+function hookSceneItem(k) {
+  const sc = hookScenes()[k] || {}, text = (sc.text || "").trim(), on = current.settings.hook_intro !== false;
+  const sel = `hook:${k}`;
+  const [cls, state] = !on ? ["off", "not in the video"]
+    : sc.audio ? ["voiced", `${(sc.duration || 0).toFixed(1)}s`]
+    : text ? ["written", "no voice yet"] : ["todo", "not written"];
+  const pic = hookPanels(k)[0];
+  const item = el("button", { type: "button",
+    class: `scene-item${sceneSel === sel ? " on" : ""}${on ? "" : " off"}`,
+    "aria-current": sceneSel === sel ? "true" : null,
+    onclick: () => { sceneSel = sel; renderPanels(); } },
+    pic ? el("img", { class: "scene-thumb", loading: "lazy", src: fileUrl(`panels/${pic.file}`), alt: "" }) : null,
+    el("span", { class: "scene-text" },
+      el("span", { class: "scene-no" }, `0·${k + 1} · the opening hook`),
+      el("span", { class: "scene-words" }, text || "Not written yet")),
+    el("span", { class: `scene-state ${cls}` }, state));
+  return el("li", { class: k === 0 ? "first-in-chapter" : "" }, item);
+}
+
+// A chapter-0 scene's card, opened like a scene (sceneCard): its line editable before it's voiced, the
+// panels it plays over, its voice — kept on the project's hook record's scenes, not a panel's narration.
+// The head's scene buttons mirror a scene's: new scene, move it, delete it, rewrite the whole hook.
+function hookCard(k) {
+  const h = current.hook || {}, scs = hookScenes(), sc = scs[k] || {};
+  const text = (sc.text || "").trim(), on = current.settings.hook_intro !== false;
+  const busy = !!(current.job && ACTIVE.includes(current.job.status));
+  const picks = hookPanels(k);
+  const c = el("div", { class: "card scene-open" + (on ? "" : " off") });
+  const pieces = el("div", { class: "pieces" });
+  picks.forEach((x, i) => {
+    const src = fileUrl(`panels/${x.file}`);
+    const img = el("img", { loading: "lazy", src, onclick: () => lightbox(src, x.id) });
+    pieces.append(el("div", { class: "piece-on" }, img,
+      el("span", { class: "piece-tag", title: `Played ${i + 1}. in this scene` }, `${i + 1}`)));
+  });
+  pieces.append(el("span", { class: "muted pieces-note" },
+    `${(sc.panels || []).length ? "Your picks, played in this order. " : "Automatic: its share of Chapter 1's scenes. "}Click a piece to see it large — `));
+  pieces.append(el("button", { class: "ghost small", title: "Pick which panels this scene plays over, in order",
+    onclick: () => openHookPicks(k) }, "Choose the panels…"));
+  const title = el("h2", { class: "scene-title" }, `Scene 0·${k + 1}`,
+    el("span", { class: "muted" }, ` · the opening hook${picks.length ? ` · ${plural(picks.length, "panel")}` : ""}`));
+  const enabled = el("label", { class: "check" }, el("input", {
+    type: "checkbox", checked: on,
+    title: "The hook opens the video as chapter 1's own opening scenes, ahead of its title card",
+    onchange: async (e) => { await saveSettings({ hook_intro: e.target.checked }); renderPanels(); },
+  }), " In the video");
+  const sceneOp = async (json, done) => {
+    try { const p = await api(`/api/projects/${current.id}/hook/scene`, { method: "POST", json });
+      current.hook = p.hook; } catch (e) { return notify(e.message); }
+    sceneSel = done;
+    renderPanels();
+  };
+  const headRow = el("div", { class: "scene-head" }, title, enabled,
+    el("button", { class: "ghost", title: "Add an empty scene after this one — write its line and pick its panels",
+      onclick: () => sceneOp({ op: "add", index: k }, `hook:${k + 1}`) }, "New scene"),
+    el("button", { class: "ghost", title: "Move this scene up", disabled: k === 0,
+      onclick: () => sceneOp({ op: "move", index: k, to: k - 1 }, `hook:${k - 1}`) }, "↑"),
+    el("button", { class: "ghost", title: "Move this scene down", disabled: k >= scs.length - 1,
+      onclick: () => sceneOp({ op: "move", index: k, to: k + 1 }, `hook:${k + 1}`) }, "↓"),
+    el("button", { class: "ghost", disabled: busy,
+      title: "Your script writer writes the hook's scenes again from the series, then they're voiced — these lines are replaced",
+      onclick: async () => {
+        if (await ask("Rewrite the hook?", "The writer drafts the hook's scenes again and voices them. Each scene's picked panels stay.", { ok: "Rewrite" }))
+          runSteps(["hook"], null, "redo");
+      } }, "Rewrite the hook"),
+    scs.length > 1 || text ? el("button", { class: "ghost", disabled: busy,
+      title: "Remove this scene for good — its line and voice go too",
+      onclick: async () => {
+        if (!await ask(`Delete scene 0·${k + 1}?`, "Its line and voice are removed. The hook plays without it.", { ok: "Delete", danger: true })) return;
+        sceneOp({ op: "del", index: k }, `hook:${Math.max(0, k - 1)}`);
+      } }, "Delete scene") : null);
+  const words = text.split(/\s+/).filter(Boolean).length;
+  const narration = el("textarea", { rows: 5, "aria-label": `Hook scene ${k + 1}'s narration`,
+    placeholder: "This scene's line — Rewrite the hook drafts the scenes, or type your own" });
+  narration.value = sc.text || "";
+  narration.addEventListener("change", async () => {
+    const v = narration.value;
+    if (!v.trim() && ((hookScenes()[k] || {}).text || "").trim() &&
+        !await ask("Clear this scene's line?", "Its text is removed — the writer can draft it again.", { ok: "Clear it", danger: true })) {
+      narration.value = (hookScenes()[k] || {}).text || "";
+      return;
+    }
+    try {
+      const p = await api(`/api/projects/${current.id}/hook`, { method: "PUT", json: { index: k, text: v } });
+      current.hook = p.hook;
+      renderPanels();
+    } catch (e) { notify(e.message); }
+  });
+  const line = el("div", { class: "scene-line muted" }, words
+    ? `${plural(words, "word")} · about ${Math.max(1, Math.round(sc.duration || words / 2.6))} s spoken` +
+      `${h.by ? ` · ${h.by === "you" ? "Edited by you" : `Written by ${h.by}`}` : ""}` + (on ? "" : " · off — In the video is unticked")
+    : "Not written yet");
+  const voiceWho = { edge: `Edge's ${globals && globals.edge_voice} voice`, elevenlabs: "your ElevenLabs voice",
+  }[globals && globals.voice_provider] || "a Chatterbox voice";
+  const voiceRow = el("div", { class: "scene-voice" },
+    sc.audio ? playButton(fileUrl(`audio/${sc.audio}`, sc.audio_rev || 0), sc.duration || 0) : null,
+    voiceChecked(sc) ? el("span", { class: sc.voice_check.ok ? "rec" : "rec warn",
+      title: sc.voice_check.ok ? `The voice check heard this line match its script${sc.voice_check.takes > 1 ? ` (take ${sc.voice_check.takes})` : ""}`
+        : `The voice check: ${sc.voice_check.why}, after ${sc.voice_check.takes} takes. Listen to it, or make the voice again.` },
+      sc.voice_check.ok ? "✓ checked" : `⚠ ${sc.voice_check.why}`) : null,
+    el("button", { class: sc.audio ? "ghost" : "primary", disabled: !words || busy,
+      title: sc.audio ? "Voice this scene's line again — the text stays" : "Voice this scene's line now",
+      onclick: () => runSteps(["hook"], null, "missing", { options: { voice: k } }) },
+      sc.audio ? "Make the voice again" : "▶ Make the voice for this scene"),
+    el("span", { class: "muted" }, `${voiceWho}${globals && globals.speed && Number(globals.speed) !== 1 ? ` · ${globals.speed}×` : ""}`));
+  c.append(headRow, el("div", { class: "scene-body" }, pieces,
+    el("div", { class: "fields" }, el("span", { class: "field-head" }, "Narration"), narration, line, voiceRow)));
+  return c;
+}
+
 function renderPanels() {
   const box = $("#panels");
   // keep a textarea the user is typing in
@@ -5357,10 +5838,12 @@ function renderPanels() {
     tall: groups.filter((g) => g.some((p) => p.enabled && tallM.has(p.file) && !decidedTall(p.file))),
     frame: groups.filter((g) => g.some((p) => notFrame(p) || autoFit(p))),  // any shown piece pending keeps the scene on the list
     blank: groups.filter((g) => g.some((p) => p.enabled && blankIds && blankIds.has(p.id))),
+    turned: groups.filter((g) => g.some((p) => p.enabled && turnedIds && turnedIds.has(p.id))),
   };
   if (sceneFix === "blank" && !blankIds) sceneFix = "";  // a scan hasn't run (or its results were cleared)
-  // the Empty pieces chip works differently: it scans the pictures on click, then filters — so it's
-  // handled here, outside the fix-chips loop
+  if (sceneFix === "turned" && !turnedIds) sceneFix = "";
+  // the Empty pieces and Turned pieces chips work differently: they scan the pictures on click, then
+  // filter — so they're handled here, outside the fix-chips loop
   const blankChip = $("#scene-blank");
   blankChip.hidden = !all.length;
   blankChip.classList.toggle("on", sceneFix === "blank");
@@ -5368,6 +5851,13 @@ function renderPanels() {
     ? `Empty pieces · ${fixLists.blank.length}` : "Empty pieces";
   $("#scene-delblank").hidden = sceneFix !== "blank" || !blankIds || !blankIds.size;
   $("#scene-delblank").textContent = `Delete all empty · ${blankIds ? blankIds.size : 0}`;
+  const turnedChip = $("#scene-turned");
+  turnedChip.hidden = !all.length;
+  turnedChip.classList.toggle("on", sceneFix === "turned");
+  turnedChip.textContent = sceneFix === "turned" && turnedIds
+    ? `Turned pieces · ${fixLists.turned.length}` : "Turned pieces";
+  $("#scene-turnall").hidden = sceneFix !== "turned" || !turnedIds || !turnedIds.size;
+  $("#scene-turnall").textContent = `Turn them upright · ${turnedIds ? turnedIds.size : 0}`;
   for (const [id, mode, label] of [["#scene-fix", "fix", "To fix"], ["#scene-nonarr", "narration", "No narration"],
                                    ["#scene-novoice", "voice", "No voice"], ["#scene-tall", "tall", "Tall panels"],
                                    ["#scene-frame", "frame", `Not ${frameLabel()}`]]) {
@@ -5384,9 +5874,22 @@ function renderPanels() {
       groups.splice(at < 0 ? groups.length : at, 0, open);
     }
   }
-  if (!groups.some((g) => g[0].id === sceneSel)) sceneSel = groups.length ? groups[0][0].id : null;
-  // the list, by chapter
+  // chapter 0 — the opening hook's scenes, ahead of Chapter 1's, listed while it's on (or written) and
+  // they fit the find/fix filters — under All chapters, and under Chapter 1's chip (they lead into it)
+  const scs = hookScenes(), hTexts = scs.map((s) => (s.text || "").trim());
+  const hookFits = { fix: !hTexts.every(Boolean) || scs.some((s, i) => hTexts[i] && !s.audio),
+    narration: !hTexts.every(Boolean), voice: scs.some((s, i) => hTexts[i] && !s.audio) }[sceneFix];
+  const hookChapter = !sceneChapter || sceneChapter === (current.chapters[0] || {}).id;
+  const hookShown = (current.settings.hook_intro !== false || hTexts.some(Boolean)) && hookChapter &&
+    (!words || hTexts.join(" ").toLowerCase().includes(words)) && (!sceneFix || !!hookFits);
+  const hCount = Math.max(1, scs.length);
+  if (hookSel() && (!hookShown || hookSelIndex() >= hCount)) sceneSel = null;
+  if (!hookSel() && !groups.some((g) => g[0].id === sceneSel))
+    sceneSel = groups.length ? groups[0][0].id : (hookShown ? "hook:0" : null);
+  // the list, by chapter — chapter 0's scenes first
   const items = [], meta = new Map();
+  if (hookShown) items.push(el("li", { class: "chapter-divider" }, "Chapter 0"),
+    ...Array.from({ length: hCount }, (v, k) => hookSceneItem(k)));
   let lastChapter = null, n = 0;
   for (const g of groups) {
     const first = g[0].chapter !== lastChapter;
@@ -5403,21 +5906,23 @@ function renderPanels() {
     : { fix: "Nothing to fix: every scene is written and voiced.", narration: "Every scene is written.",
         voice: "Every scene is voiced.", tall: "No tall panels in these chapters.",
         frame: "Every picture here is the frame's shape or has its part drawn.",
-        blank: "No empty pieces in these chapters." }[sceneFix] || null;
+        blank: "No empty pieces in these chapters.",
+        turned: "No turned pieces in these chapters." }[sceneFix] || null;
   $("#scene-list").replaceChildren(...items, ...(none ? [el("li", { class: "muted scene-none" }, none)] : []));
   const onItem = $("#scene-list .scene-item.on");
   if (onItem) onItem.scrollIntoView({ block: "nearest" });
   // the scene open, and the one below it in the same chapter (Join with scene N+1 merges it into this one)
-  const open = groups.find((g) => g[0].id === sceneSel);
-  const gi = all.indexOf(open);
+  const open = hookSel() ? null : groups.find((g) => g[0].id === sceneSel);
+  const gi = open ? all.indexOf(open) : -1;
   const below = gi >= 0 && all[gi + 1] && all[gi + 1][0].chapter === open[0].chapter ? all[gi + 1] : null;
-  box.replaceChildren(...(open ? [sceneCard(open, meta.get(open[0].id).n, meta.get(open[0].id).first,
+  box.replaceChildren(...(hookSel() ? [hookCard(hookSelIndex())] : open ? [sceneCard(open, meta.get(open[0].id).n, meta.get(open[0].id).first,
       below && meta.get(below[0].id) ? { id: below[0].id, n: meta.get(below[0].id).n + 1 } : null)]
     : [el("div", { class: "empty-note" }, sceneFix && !words
         ? { fix: "Nothing to fix: every scene is written, voiced and checked.", narration: "Every scene is written.",
             voice: "Every scene is voiced.", tall: "No tall panels in these chapters.",
             frame: "Every picture here is the frame's shape or has its part drawn.",
-            blank: "No empty pieces in these chapters." }[sceneFix]
+            blank: "No empty pieces in these chapters.",
+            turned: "No turned pieces in these chapters." }[sceneFix]
         : current.chapters.length ? "No scenes yet. Make the recap finds them." : "Add chapters to start.")]));
   $("#more").hidden = true;
   // the wording check's flags: the next one, from the scene open
@@ -5484,6 +5989,7 @@ function renderPanels() {
     chip("All chapters", !sceneChapter, ""),
   ] : []));
   renderSceneInspector(open, groups, flagged, (g) => (meta.get(g[0].id) || { n: 0 }).n + 1);
+  if (hookSel()) hookInspector();
   renderCreditsCount();
   renderBoxesCount();
 }
@@ -5511,6 +6017,38 @@ $("#scene-blank").addEventListener("click", async () => {
 $("#scene-delblank").addEventListener("click", () => {
   if (!blankIds || !blankIds.size) return;
   deletePieces([...blankIds], `Delete ${plural(blankIds.size, "empty piece")}?`);
+});
+// Turned pieces: a click scans the pictures on the server, then the list filters to their scenes —
+// a flagged piece's tag turns it the way its lettering says it needs
+$("#scene-turned").addEventListener("click", async () => {
+  if (sceneFix === "turned") { sceneFix = ""; sceneSel = null; renderPanels(); return; }
+  const b = $("#scene-turned");
+  b.disabled = true;
+  b.textContent = "Scanning…";
+  try {
+    const r = await api(`/api/projects/${current.id}/panels/turned`, { method: "POST", json: {} });
+    turnedDegs = r.turns || {};
+    turnedIds = new Set(Object.keys(turnedDegs));
+    sceneFix = "turned";
+    sceneSel = null;
+    if (!turnedIds.size) notify("Nothing turned — every picture with lettering to judge by reads right side up.");
+  } catch (e) { notify(e.message); }
+  b.disabled = false;
+  renderPanels();
+});
+$("#scene-turnall").addEventListener("click", async () => {
+  if (!turnedIds || !turnedIds.size) return;
+  const n = turnedIds.size;
+  if (!await ask(`Turn ${plural(n, "piece")} upright?`, "Each flagged picture's file is turned the way its lettering " +
+    "says it needs — the video and every view then show it right.", { ok: "Turn them" })) return;
+  let r;
+  try { r = await api(`/api/projects/${current.id}/panels/turn`, { method: "POST", json: { turns: turnedDegs } }); }
+  catch (e) { return notify(e.message); }
+  turnedIds = null; turnedDegs = {};
+  notify(r.skipped && r.skipped.length
+    ? `${plural(r.turned, "piece")} turned; ${r.skipped.length} skipped (a scrolling chapter's, or a gone file).`
+    : `${plural(r.turned, "piece")} turned.`);
+  openProject(current.id);
 });
 $("#script-back").addEventListener("click", (e) => { e.preventDefault(); showTab("chapters"); });
 $("#scene-chapter").addEventListener("change", (e) => { sceneChapter = e.target.value; sceneSel = null; renderPanels(); });
@@ -5747,7 +6285,7 @@ function renderOverview() {
 }
 // the stage each of the pipeline's steps belongs to (renderOverview)
 const STAGE_OF_STEP = { download: "chapters", panels: "chapters", ocr: "chapters", translate: "chapters", characters: "characters",
-  script: "script", audio: "script", title: "youtube", video: "video", shorts: "shorts" };
+  script: "script", audio: "script", title: "youtube", video: "video", hook: "script", shorts: "shorts" };
 
 // The rendered video, or its parts (Settings → Video → Split into parts), with each one's subtitles
 // and YouTube chapter list; and the last export for video editors.
@@ -5808,6 +6346,44 @@ $("#preview-render").addEventListener("click", () => {
 $("#open-folder").addEventListener("click", () => api(`/api/projects/${current.id}/open-folder`, { method: "POST" }));
 $("#render-again").addEventListener("click", () => runStep("video"));
 
+$("#hook-write").addEventListener("click", () => runSteps(["hook"], null, "redo"));  // writes and voices it now; the next render uses it
+
+// a hook scene's panels picker: click adds/takes out; the badge is the play order; More widens the choice
+let hookPicks = [], hookPickChapters = 5, hookPickScene = 0;
+function renderHookPickDialog() {
+  const cids = new Set(current.chapters.slice(0, hookPickChapters).map((c) => c.id));
+  const cands = current.panels.filter((x) => cids.has(x.chapter) && x.enabled !== false);
+  $("#hook-picks-summary").textContent = hookPicks.length
+    ? `${plural(hookPicks.length, "panel")} picked — this hook scene plays them in this order`
+    : "Nothing picked — automatic: the scene's share of Chapter 1's scenes.";
+  $("#hook-picks-more").hidden = cids.size >= current.chapters.length;
+  $("#hook-picks").replaceChildren(...cands.map((x) => {
+    const at = hookPicks.indexOf(x.id);
+    return el("span", { class: `hook-pick${at >= 0 ? " on" : ""}`, title: x.file,
+      onclick: () => { at >= 0 ? hookPicks.splice(at, 1) : hookPicks.push(x.id); renderHookPickDialog(); } },
+      el("img", { src: fileUrl(`panels/${x.file}`), loading: "lazy" }),
+      at >= 0 ? el("b", {}, `${at + 1}`) : null);
+  }));
+}
+function openHookPicks(k = 0) {
+  hookPickScene = k;
+  hookPicks = [...((hookScenes()[k] || {}).panels || [])];
+  hookPickChapters = 5;
+  renderHookPickDialog();
+  $("#hook-panels-dialog").showModal();
+}
+$("#hook-picks-more").addEventListener("click", () => { hookPickChapters += 5; renderHookPickDialog(); });
+$("#hook-picks-auto").addEventListener("click", () => { hookPicks = []; renderHookPickDialog(); });
+$("#hook-picks-save").addEventListener("click", async () => {
+  try {
+    const p = await api(`/api/projects/${current.id}/hook`, { method: "PUT", json: { index: hookPickScene, panels: hookPicks } });
+    current.hook = p.hook;
+    renderPanels();
+    $("#hook-panels-dialog").close();
+    notify(hookPicks.length ? "The scene's panels are saved — the next render uses them." : "Back to automatic — the scene's share of the opening scenes play.");
+  } catch (e) { notify(e.message); }
+});
+
 $("#effect-preview").addEventListener("click", async (e) => {  // a few seconds of one panel with the chosen effect
   const btn = e.currentTarget;
   btn.disabled = true;
@@ -5828,7 +6404,7 @@ $("#effect-preview").addEventListener("click", async (e) => {  // a few seconds 
 const VIDEO_PREF_KEYS = ["orientation", "resolution", "fps", "video_style", "motion", "motion_focus",
   "remove_text", "trim_margins", "frame_fill", "frame_expand", "expand_fill", "tall_mode", "tall_crop",
   "webtoon_video", "min_panel_seconds",
-  "backdrop_style", "backdrop_alpha", "intro_card", "panel_effect", "video_done", "pad_seconds", "transition_seconds", "transition_style", "scene_look",
+  "backdrop_style", "backdrop_alpha", "intro_card", "hook_intro", "panel_effect", "video_done", "pad_seconds", "transition_seconds", "transition_style", "scene_look",
   "video_split", "video_split_chapters", "video_split_hours", "editor_export", "editor_transition",
   "background_music", "music_volume", "typeset", "captions", "captions_color", "captions_font", "anime_style"];
 $("#video-defaults").addEventListener("click", async () => {

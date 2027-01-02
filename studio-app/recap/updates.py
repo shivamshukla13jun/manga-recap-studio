@@ -31,11 +31,11 @@ from pathlib import Path
 from . import store, system
 
 def server_build() -> bool:
-    """The server AppImage (RecapStudio-Cloud's): a SERVER file beside the app. It updates from that repository."""
+    """The server AppImage has a SERVER file beside the app: it updates to the server's own files."""
     return (store.ROOT / "SERVER").exists()
 
 
-REPO = "iEatNoodlez/RecapStudio-Cloud" if server_build() else "iEatNoodlez/RecapStudio"
+REPO = "shivamshukla13jun/manga-recap-studio"
 PAGE = f"https://github.com/{REPO}/releases/latest"
 API = os.environ.get("RECAP_UPDATE_URL") or f"https://api.github.com/repos/{REPO}/releases/latest"
 WORK = store.DATA_ROOT / "updates"  # downloads and the portable copy's unpacked update, removed on the next start
@@ -110,7 +110,7 @@ def _asset_for(assets: list) -> dict | None:
     AppImages: Recap-Studio-Lite-0.3.0-x86_64.AppImage and Recap-Studio-Full-0.3.0-x86_64.AppImage."""
     k = kind()
     installed = k == "installed"
-    if k == "appimage":  # (the server's: Recap-Studio-Server-Lite-0.4.0-x86_64.AppImage, from RecapStudio-Cloud)
+    if k == "appimage":  # (the server's: Recap-Studio-Server-Lite-0.4.0-x86_64.AppImage)
         name = ("Server-" if server_build() else "") + ("Full" if edition() == "full" else "Lite")
         pattern = rf"Recap-Studio-{name}-.+-{re.escape(platform.machine())}\.AppImage"
     elif not system.WINDOWS:

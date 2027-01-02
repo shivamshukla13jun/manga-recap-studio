@@ -114,14 +114,10 @@ def read_plugin(text: str) -> dict:
     }
 
 
-OLD_LIST = "https://raw.githubusercontent.com/iEatNoodlez/RecapStudio-Plugins/main/index.json"
-
-
 def _state() -> dict:
-    """What's kept about each plugin; those installed from the list this app was forked with count as from its own."""
-    from . import plugins as features
+    """What's kept about each plugin."""
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8").replace(OLD_LIST, features.OFFICIAL_LIST))
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 

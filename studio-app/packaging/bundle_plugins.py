@@ -1,4 +1,4 @@
-"""Full Suite's plugins: the feature plugins on Recap Studio's own plugin list (RecapStudio-Plugins), at the commit
+"""Full Suite's plugins: the feature plugins on Recap Studio's own plugin list (maga-recap-plugins), at the commit
 packaging\\plugins.json pins, unpacked into the app's plugins folder (recap\\plugins.py, BUNDLED_DIR). build.ps1
 -Edition full runs it with the build's own Python:
 

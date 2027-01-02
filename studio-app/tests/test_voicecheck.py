@@ -101,4 +101,46 @@ check("the job says a line needs a listen", "1 still need a listen" in j["note"]
 j = job(mode="redo")
 pipeline.run_voicecheck(j)
 check("Redo listens to every line again", "9 lines checked" in j["note"], j["note"])
+
+# chapter 0's lines ride with chapter 1: a check covering it listens to the hook scenes' voices too —
+# they keep their audio (and their verdict) on the hook record, not a panel (pipeline.run_voicecheck)
+from recap import hook  # noqa: E402
+sf.write(d / "audio" / "hook-scene-0.wav", tone(1.0, silence=3.0), RATE)  # runs on silent: cut
+store.update(pid, lambda p: p.update(hook={
+    "scenes": [{"text": "What if the weakest hunter became the strongest?", "panels": [],
+                "audio": "hook-scene-0.wav", "duration": 4.0, "audio_rev": 9},
+               {"text": "A second hook scene, still unvoiced.", "panels": []}],
+    "lang": "Hinglish", "by": "you", "v": 4}))
+j = job()
+pipeline.run_voicecheck(j)
+hsc = store.load(pid)["hook"]["scenes"]
+check("a hook scene's line is checked with chapter 1",
+      pipeline.voice_checked(hsc[0]) and hsc[0]["voice_check"]["ok"], hsc[0].get("voice_check"))
+check("its trailing silence is cut and the new length saved on the scene",
+      hsc[0]["duration"] < 1.6 and sf.info(d / "audio" / "hook-scene-0.wav").duration < 1.6, hsc[0]["duration"])
+check("an unvoiced hook scene isn't a target", "voice_check" not in hsc[1])
+check("the count covers the hook's line too", "1 line checked" in j["note"], j["note"])
+
+sf.write(d / "audio" / "hook-scene-2.wav", tone(1.0), RATE)
+store.update(pid, lambda p: p["hook"]["scenes"].append(
+    {"text": "A third hook scene.", "panels": [], "audio": "hook-scene-2.wav", "duration": 1.0, "audio_rev": 3}))
+j = job(only=[ids[0]])
+pipeline.run_voicecheck(j)
+check("picking one line listens to it again, and leaves the hook's out",
+      "1 line checked" in j["note"] and "voice_check" not in store.load(pid)["hook"]["scenes"][2],
+      j.get("note"))
+
+j = job()  # nothing picked: the unchecked hook scene is listened to
+pipeline.run_voicecheck(j)
+check("a fresh hook scene is checked on the next run",
+      pipeline.voice_checked(store.load(pid)["hook"]["scenes"][2]))
+
+store.update(pid, lambda p: p["settings"].update(hook_intro=False))
+sf.write(d / "audio" / "hook-scene-3.wav", tone(1.0), RATE)
+store.update(pid, lambda p: p["hook"]["scenes"].append(
+    {"text": "A fourth hook scene.", "panels": [], "audio": "hook-scene-3.wav", "duration": 1.0, "audio_rev": 5}))
+j = job()
+pipeline.run_voicecheck(j)
+check("the hook off in Video settings leaves its lines out",
+      j.get("idle") and "voice_check" not in store.load(pid)["hook"]["scenes"][3], j.get("note"))
 done()
