@@ -31,7 +31,7 @@ from pathlib import Path
 from . import store, system
 
 def server_build() -> bool:
-    """The server AppImage has a SERVER file beside the app: it updates to the server's own files."""
+    """Whether this is the server AppImage: it has a SERVER file beside the app, and updates to the server's files."""
     return (store.ROOT / "SERVER").exists()
 
 
