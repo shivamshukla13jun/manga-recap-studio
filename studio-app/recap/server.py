@@ -2619,6 +2619,24 @@ def plugins_install(id: str = Body(..., embed=True)):
     return _sourced(sources.install, plugins.OFFICIAL_LIST, id)
 
 
+@app.post("/api/plugins/update-all")
+def plugins_update_all():
+    """Every plugin got again from its list, even up-to-date ones: Recap Studio's own list (feature plugins included)
+    and every source list in Settings. A list that can't be reached doesn't stop the others."""
+    repos = []
+    for url in [plugins.OFFICIAL_LIST] + (store.global_settings().get("plugin_repos") or []):
+        if url not in repos:
+            repos.append(url)
+    lists, errors = {}, {}
+    for url in repos:
+        try:
+            lists[url] = {**sources.sync_repo(url, force=True),
+                          "name": (sources.list_status.get(url) or {}).get("name") or url}
+        except (sources.SourceError, requests.RequestException) as e:
+            errors[url] = str(e)
+    return {"lists": lists, "errors": errors, "restart": plugins.changed}
+
+
 @app.put("/api/plugins/{pid}")
 def plugins_switch(pid: str, enabled: bool = Body(..., embed=True)):
     plugins.set_enabled(pid, enabled)
@@ -3163,6 +3181,17 @@ def open_folder(pid: str):
     _project(pid)
     _show(store.project_dir(pid) / "output")
     return {"ok": True}
+
+
+@app.get("/api/projects/{pid}/video-timeline")
+def video_timeline_endpoint(pid: str):
+    """Where each panel appears in the rendered video (see pipeline.video_timeline): the Video stage's
+    player shows what's on screen and offers fixing it there."""
+    p = _project(pid)
+    tl = pipeline.video_timeline(p, store.project_dir(pid))
+    if tl is None:
+        raise HTTPException(400, "There's no rendered video yet")
+    return tl
 
 
 @app.post("/api/projects/{pid}/preview-effect")

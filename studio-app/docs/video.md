@@ -22,6 +22,8 @@ The video is made one chapter at a time. Each chapter is kept as a finished piec
 
 **YouTube chapters**: next to each video is `<name> - YouTube chapters.txt`, one line per chapter with its start time (`0:00 Chapter 1`, `6:12 Chapter 2`, or `1:02:05 …` past an hour). Paste it into the video's description and YouTube shows the chapters on the timeline (it needs at least three, each 10 seconds or longer). Under the player, the app has a button for each part and links to its subtitles and chapter list.
 
+**Fixing panels while watching**: under the player, the **Now showing** bar shows the panel on screen at the player's position, with its chapter. Watching the video is the natural time to spot a piece that's wrong — turned the wrong way up, say — so its fixes are right there: **⟲/⟳ Turn** turn the saved picture (its text and cover boxes turn with it) and **Open in script** jumps to the piece's scene for everything else. The video file itself doesn't change, of course: **Render again → Render what changed** re-renders just the chapters you fixed pieces in, which is quick since the rest are reused. The mapping uses the render's own timing, so it's exact for chapters unchanged since they were rendered; one whose lines or scenes were edited since is marked, and its positions are approximate. (Chapters played as a scrolling strip have no per-panel positions.)
+
 ## Video size, frame rate and style
 
 Each project's **Video** stage sets how its video looks, in its panel → **Video settings** (**Frame rate**, **Pan and zoom toward** and **Remove the text** are under **More settings**):

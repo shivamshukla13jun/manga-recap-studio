@@ -177,6 +177,17 @@
         <div id="video-empty" class="empty-note">No video yet. <b>Make the recap</b> renders it once the voice is done.</div>
         <section id="output" class="output" hidden>
           <video id="player" controls preload="metadata"></video>
+          <div id="now-showing" class="now-showing" hidden>
+            <img id="now-img" alt="">
+            <span class="now-side">
+              <span id="now-label" class="hint"></span>
+              <span class="now-actions">
+                <button id="now-rotl" type="button" class="ghost small" title="Turn this piece a quarter-turn left: the saved picture turns (text and cover boxes with it). Render what changed afterwards to see it in the video">⟲ Turn</button>
+                <button id="now-rotr" type="button" class="ghost small" title="Turn this piece a quarter-turn right: the saved picture turns (text and cover boxes with it). Render what changed afterwards to see it in the video">⟳ Turn</button>
+                <button id="now-open" type="button" class="ghost small" title="Open this piece's scene in the script: everything for fixing it is there">Open in script</button>
+              </span>
+            </span>
+          </div>
           <div id="output-parts" class="output-parts"></div>
           <!-- the app's own buttons, then the plugins' (RecapStudio.addButton("video")) after a divider; the files below -->
           <div class="output-actions">
@@ -274,6 +285,13 @@
             <div id="yt-marks" class="yt-marks"></div>
             <span class="field-head">Pictures <span class="hint">Click one to use it or take it out: two at most, side by side.</span></span>
             <div id="yt-pics" class="yt-pics"></div>
+            <span class="field-head">Every panel <span class="hint">Step through them and click the picture to use it in the thumbnail. Shift+⟵/⟶ jumps 25 at a time.</span></span>
+            <div id="yt-browse" class="yt-browse" hidden>
+              <button type="button" id="yt-browse-prev" class="ghost small" title="The panel before (Shift: 25 back)">⟵</button>
+              <img id="yt-browse-img" alt="Panel to use in the thumbnail" title="Click to use this picture in the thumbnail">
+              <button type="button" id="yt-browse-next" class="ghost small" title="The panel after (Shift: 25 on)">⟶</button>
+              <span id="yt-browse-pos" class="hint"></span>
+            </div>
           </div>
         </div>
         <div class="yt-actions"><button type="button" id="yt-suggest" class="ghost">Suggest a title and thumbnail</button>
@@ -1026,7 +1044,9 @@
         <div id="plg-installed" class="src-plugins"></div>
         <span class="field-head">Recap Studio's plugins</span>
         <div id="plg-available" class="src-plugins"></div>
-        <div class="key-row"><button type="button" id="plg-show" class="ghost small">Show the plugins</button></div>
+        <div class="key-row"><button type="button" id="plg-show" class="ghost small">Show the plugins</button>
+          <button type="button" id="plg-update-all" class="ghost small" title="Every plugin downloaded again from its list, even the up-to-date ones">Update all</button>
+          <span id="plg-update-note" class="hint"></span></div>
         <div id="plg-error" class="error"></div>
       </fieldset>
       <fieldset id="sources-box" data-nav="Sources">

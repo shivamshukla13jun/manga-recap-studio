@@ -876,28 +876,36 @@ LIST_WORKERS = 6             # a list's plugins fetched at once
 list_status: dict[str, dict] = {}  # a list's link: what its last check did (sync_repo), or why it couldn't
 
 
-def sync_repo(url: str) -> dict:
+def sync_repo(url: str, force: bool = False) -> dict:
     """Keep a plugin list's sources here: each source plugin on it that isn't installed yet is installed (adult ones
     switched off, for the member to switch on), and each one installed from it that the list has a new version of
     is updated, keeping whether it's on. Ones the member removed stay removed (LEFT_OUT), and a plugin of the same
-    id from a file or another list is left alone. {"installed", "updated", "off", "failed"}: plugins' names."""
+    id from a file or another list is left alone. With force, everything installed from the list is got again even
+    when the version didn't change, and Recap Studio's own list's feature plugins too (except the ones running from
+    the plugins checkout, which are its files already). {"installed", "updated", "off", "failed"}: plugins' names."""
     index = _index(url)
     if not isinstance(index, dict) or not isinstance(index.get("plugins"), list):
         raise SourceError("That link isn't a plugin list (it has no \"plugins\")")
     left = _state().get(LEFT_OUT, {})
     mine = {p["id"]: p for p in plugins()}
+    features = {p["id"]: p for p in plugins_.found()} if force and url == plugins_.OFFICIAL_LIST else {}
     todo = []
     for x in index["plugins"]:
         if not (isinstance(x, dict) and isinstance(x.get("id"), str) and isinstance(x.get("file"), str)
-                and isinstance(x.get("sha256"), str)) or x.get("kind") == "feature":
+                and isinstance(x.get("sha256"), str)):
             continue
         pid = plugin_id(x["id"])
+        if x.get("kind") == "feature":
+            have = features.get(pid)  # feature plugins only ever come from Recap Studio's own list
+            if have is not None and have.get("where") != "checkout":
+                todo.append((x, "updated"))
+            continue
         have = mine.get(pid)
         if left.get(pid) == url:
             continue
         if have is None:
             todo.append((x, "installed"))
-        elif have.get("repo") == url and have.get("version") != _text(x.get("version"), 20):
+        elif have.get("repo") == url and (force or have.get("version") != _text(x.get("version"), 20)):
             todo.append((x, "updated"))
     done = {"installed": [], "updated": [], "off": [], "failed": []}
 
@@ -905,7 +913,14 @@ def sync_repo(url: str) -> dict:
         x, what = item
         name = _text(x.get("name") or x["id"], 80)
         try:
-            _install_entry(url, x, enabled=None if what == "updated" else not x.get("nsfw"))
+            if x.get("kind") == "feature":
+                try:
+                    plugins_.install_zip(plugin_id(x["id"]), _fetch_file(urljoin(url, x["file"]), plugins_.MAX_ZIP),
+                                         str(x.get("sha256", "")))
+                except plugins_.PluginError as e:
+                    raise SourceError(str(e))
+            else:
+                _install_entry(url, x, enabled=None if what == "updated" else not x.get("nsfw"))
             return what, name, what == "installed" and bool(x.get("nsfw")), None
         except SourceError as e:
             return "failed", name, False, str(e)

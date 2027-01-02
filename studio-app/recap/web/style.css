@@ -446,6 +446,12 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .output-plugins button { background: transparent; }
 .output-files { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin-top: 8px; font-size: 13px; }
 .preview-box { display: flex; gap: 14px; align-items: center; margin-top: 10px; font-size: 13px; }
+/* Now showing: the panel on screen in the player, with its fixes at hand while watching */
+.now-showing { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.now-showing[hidden] { display: none; }
+.now-showing img { height: 84px; max-width: 140px; object-fit: contain; border-radius: 6px; background: #000; }
+.now-showing .now-side { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.now-showing .now-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .output-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .output-parts:empty { display: none; }
 .output-parts button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -468,6 +474,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .yt-alts { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .yt-alts:empty { display: none; }
 .yt-alts button { text-align: left; white-space: normal; }
+.yt-browse { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.yt-browse[hidden] { display: none; }
+.yt-browse img { height: 130px; max-width: 200px; object-fit: contain; border-radius: 6px; background: #000; cursor: pointer; outline: 2px solid transparent; }
+.yt-browse img.on { outline-color: var(--accent); }
+.yt-browse button { font-size: 18px; padding: 4px 10px; }
 .yt-pics { display: flex; flex-wrap: wrap; gap: 4px; }
 .yt-pics img { width: 84px; height: 84px; object-fit: cover; border-radius: 4px; cursor: pointer; opacity: .7; outline: 2px solid transparent; }
 .yt-pics img:hover { opacity: 1; }

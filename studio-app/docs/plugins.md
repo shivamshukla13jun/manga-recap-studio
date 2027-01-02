@@ -4,7 +4,7 @@ Plugins need Recap Studio 0.2.0 or later; their current versions are drawn with 
 
 ## Installing
 
-**Settings → Manage plugins → Show the plugins** shows Recap Studio's list, with **Install** and, when the list has a newer version, **Update**. Each file is checked against the list's SHA-256 before it's installed.
+**Settings → Manage plugins → Show the plugins** shows Recap Studio's list, with **Install** and, when the list has a newer version, **Update**. Each file is checked against the list's SHA-256 before it's installed. **Update all** (beside Show the plugins) downloads every plugin again from its list — Recap Studio's own list and every source list in Settings → Sources — even the ones already up to date, so everything here is the lists' current files; new ones on the lists are installed, ones you removed stay removed, and each plugin keeps whether it's switched on. Feature plugins ask for a restart before they run.
 
 - **When it starts working:** a plugin that adds features starts the next time Recap Studio starts. Settings → Manage plugins says so, with **Restart now**: the app closes and opens again (a running job stops where it is, as when the app is closed, and **Continue** picks it up; it asks first). Sources from the list, such as AniList, work at once and show up in Settings → Sources.
 - **Switching off or removing:** each plugin can be switched off. Plugins installed from the list can also be removed. Both take effect from the next start.

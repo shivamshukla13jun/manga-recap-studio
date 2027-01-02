@@ -91,7 +91,9 @@ def main():
     (DATA / "settings.json").write_text(json.dumps({"setup_done": True,
                                                     "suwayomi_url": f"http://127.0.0.1:{free_port()}"}),
                                         encoding="utf-8")
-    env = {**os.environ, "RECAP_DATA": str(DATA)}
+    env = {**os.environ, "RECAP_DATA": str(DATA),
+           # Recap Studio's own list is the made-up one here, so Update all doesn't visit the real one
+           "RECAP_PLUGIN_LIST": f"{SITE_URL}/repo/index.json"}
     log = open(DATA / "server-output.log", "w")  # (what the app printed, kept with the rest when a check fails)
     procs = [subprocess.Popen([PY, str(HERE / "fakesite.py"), str(SITE), str(REPO)]),
              subprocess.Popen([PY, "-m", "recap", "--no-window", "--port", str(PORT)], env=env, cwd=str(APP),
@@ -318,6 +320,19 @@ def run():
     r = api("/api/sources/plugins", "PUT", {"ids": ["adult", "newer"], "enabled": False})
     on = {x["id"]: x["enabled"] for x in r["plugins"]}
     check(on["listed"] and not on["adult"] and not on["newer"], "and off again, just those")
+
+    # Update all: everything installed from the list got again, even up-to-date versions
+    r = api("/api/plugins/update-all", "POST", {})
+    synced = (r.get("lists") or {}).get(repo) or {}
+    check(sorted(synced.get("updated", [])) == ["Adult Comics", "Listed Comics", "Newer Comics"]
+          and not synced.get("installed"), f"update-all gets every installed plugin again, none newly: {synced}")
+    check(len(synced.get("failed", [])) == 1 and "checksum" in synced["failed"][0],
+          f"the one that doesn't match its checksum is still refused: {synced.get('failed')}")
+    check(not r.get("errors"), f"the list (also Recap Studio's own here) checked without an error: {r.get('errors')}")
+    on = {x["id"]: x["enabled"] for x in api("/api/sources")["plugins"]}
+    check(on["listed"] and not on["adult"] and not on["newer"], "each one keeping whether it's on")
+    check(on["example"] and {x["id"]: x for x in api("/api/sources")["plugins"]}["example"]["version"] == "1.0.0",
+          "the member's own plugin untouched")
 
     # a list removed with its plugins, and one whose plugins stay
     (REPO / "second.json").write_text(json.dumps({"name": "Second list", "plugins": [

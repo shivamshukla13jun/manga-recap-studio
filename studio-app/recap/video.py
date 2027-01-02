@@ -460,6 +460,38 @@ PIECE_FADE = 0.35   # crossfade between the pieces of a scene shown one after an
 SHOT_SECONDS = 2.0  # each piece of a scene gets at least this long, or many-piece scenes flash by
 
 
+def scene_seconds(audio_len: float | None, narration: str, settings, n_images: int) -> float:
+    """A scene's seconds on screen: the line's length (its words at reading pace when there's no voice),
+    the lead-in and padding asked for, at least the shortest shot — and a silent scene gives each piece
+    a real shot. What SceneSegment times by, also used to map the video's time back to its panels."""
+    lead = float(settings["transition_seconds"]) * 0.5
+    spoken = audio_len if audio_len is not None else len((narration or "").split()) / 2.6
+    dur = max(float(settings["min_panel_seconds"]), spoken + lead + float(settings["pad_seconds"]))
+    if audio_len is None:
+        dur = max(dur, SHOT_SECONDS * n_images)
+    return dur
+
+
+def shot_offsets(duration: float, bubbled, n: int) -> list[tuple[float, float]]:
+    """Each piece's (start, seconds) inside a scene of n pictures shown in turn: a piece holding text
+    stays up a little longer. What SceneSegment._build cuts the scene's time into."""
+    if n <= 1:
+        return [(0.0, duration)]
+    weights = [(1.4 if b else 1.0) for b in list(bubbled or [])[:n]] + [1.0] * max(0, n - len(list(bubbled or [])))
+    total, out, at = sum(weights), [], 0.0
+    for w in weights:
+        dur = duration * w / total
+        out.append((at, dur))
+        at += dur
+    return out
+
+
+def intro_seconds(audio_len: float | None, settings) -> float:
+    """A chapter title card's seconds: the spoken number's length when it's voiced. What TitleCard times by."""
+    lead = float(settings["transition_seconds"]) * 0.5
+    return max(INTRO_SECONDS, (audio_len or 0.0) + lead + float(settings["pad_seconds"]))
+
+
 class SceneSegment:
     """One scene shown with pan/zoom: its pieces as separate shots in turn (a single piece: as before)."""
 
@@ -468,10 +500,8 @@ class SceneSegment:
         audio = _load_audio(item.get("audio"))
         # its line's time: the voice file's length, or how long the words would take to say (a
         # silent test render has no voice but still plays at the line's pace)
-        spoken = len(audio) / SAMPLE_RATE if audio is not None else len(item.get("narration", "").split()) / 2.6
-        self.duration = max(float(settings["min_panel_seconds"]), spoken + lead + float(settings["pad_seconds"]))
-        if audio is None:  # a silent scene has no line to pace by: give each piece a real shot
-            self.duration = max(self.duration, SHOT_SECONDS * len(item["images"]))
+        self.duration = scene_seconds(len(audio) / SAMPLE_RATE if audio is not None else None,
+                                      item.get("narration", ""), settings, len(item["images"]))
         # (time in segment, samples, subtitle text) for each narration line
         self.events = [(lead, audio, item.get("narration", ""))] if audio is not None else []
         self.images, self.W, self.H, self.motion = item["images"], W, H, scene_motion(settings)
@@ -496,17 +526,11 @@ class SceneSegment:
                           backdrop=self._vbg(), bg_alpha=self.bg_alpha, bg_kind=self.bg_kind), 0.0)]
         # several pieces: a shot each inside the scene's time instead of scrolling the stack; a piece
         # holding text stays up a little longer (the words are what the line is about)
-        weights = [(1.4 if b else 1.0) for b in self.bubbled[:len(self.images)]] + \
-                  [1.0] * max(0, len(self.images) - len(self.bubbled))
-        total = sum(weights)
-        clips, at = [], 0.0
-        for i, path in enumerate(self.images):
-            dur = self.duration * weights[i] / total
-            clips.append((Clip(imread(path), dur, self.W, self.H, self.motion, None, self.effect,
-                               fill=self.fill, backdrop=self._vbg(at), bg_alpha=self.bg_alpha,
-                               bg_kind=self.bg_kind), at))
-            at += dur
-        return clips
+        offsets = shot_offsets(self.duration, self.bubbled, len(self.images))
+        return [(Clip(imread(path), dur, self.W, self.H, self.motion, None, self.effect,
+                      fill=self.fill, backdrop=self._vbg(at), bg_alpha=self.bg_alpha,
+                      bg_kind=self.bg_kind), at)
+                for (at, dur), path in zip(offsets, self.images)]
 
     def frame(self, t, out=None):
         if self._clips is None:
@@ -550,8 +574,7 @@ class IntroSegment:
     def __init__(self, item, settings, W, H):
         lead = float(settings["transition_seconds"]) * 0.5
         audio = _load_audio(item.get("audio"))
-        alen = len(audio) / SAMPLE_RATE if audio is not None else 0.0
-        self.duration = max(INTRO_SECONDS, alen + lead + float(settings["pad_seconds"]))
+        self.duration = intro_seconds(len(audio) / SAMPLE_RATE if audio is not None else None, settings)
         self.events = [(lead, audio, item.get("narration", ""))] if audio is not None else []
         self.W, self.H = W, H
         paths = item.get("images") or ([item["image"]] if item.get("image") else [None])

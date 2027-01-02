@@ -2615,6 +2615,150 @@ def run_hook(job):
     _add_note(job, note + ".")
 
 
+def _hook_items_readonly(p, d) -> list[dict]:
+    """The hook's video items as _video_hook builds them, read-only: voice files only where the scene
+    record already has one (nothing is written or voiced here). For video_timeline."""
+    s = p["settings"]
+    rec = p.get("hook") or {}
+    if not s.get("hook_intro", True):
+        return []
+    lang = (s.get("narration_language") or "").strip()
+    scenes = hook.scenes_of(rec)
+    if not (scenes and rec.get("lang") == lang and rec.get("v") in (3, 4)):
+        return []
+    pool = _hook_picks(p)
+    todo = [(i, sc) for i, sc in enumerate(scenes) if (sc.get("text") or "").strip()]
+    n = len(todo)
+    items = []
+    for j, (i, sc) in enumerate(todo):
+        picks = _scene_picks(p, sc, pool, j, n)
+        if not picks:
+            continue
+        audio = d / "audio" / sc["audio"] if sc.get("audio") and (d / "audio" / sc["audio"]).exists() else None
+        items.append({"type": "scene",
+                      "images": [d / "panels" / x["file"] for x in picks],
+                      "image_src": [x["file"] for x in picks],
+                      "bubbled": [bool(x.get("bubbles")) for x in picks],
+                      "audio": audio, "narration": script.colloquial(hook.spoken(sc["text"]), s)})
+    return items
+
+
+def _audio_len(path) -> float | None:
+    """A voice file's seconds, None when there's no readable file (the scene then paces by its words)."""
+    if not path:
+        return None
+    try:
+        return sf.info(str(path)).duration
+    except Exception:
+        return None
+
+
+def video_timeline(p, d) -> dict | None:
+    """Where each panel appears in the rendered video, so the player can fix panels while watching:
+    {"parts": [{"seconds", "entries": [[t, dur, panel file], ...] (time in the part, gaps — title cards —
+    simply not listed), "chapters": [{"id", "name", "t", "seconds", "stale"}]}]}.
+
+    Scene timing is recomputed as video.py renders it (scene_seconds/shot_offsets) from the project's
+    current items, then each chapter's entries are fitted to its rendered piece's exact length — exact
+    for a chapter unchanged since rendering; a chapter whose timing shifted (its line re-voiced, scenes
+    edited) is marked stale, its entries approximate. Strip-scrolling chapters have no per-panel entries.
+    Nothing is written, voiced or prepared here: pieces missing their made pictures just time by less.
+    """
+    out = p.get("output")
+    if not out or not (out.get("parts") or out.get("video")):
+        return None
+    s = p["settings"]
+    render_dir = d / "render"
+    pieces: dict[str, tuple[float, float]] = {}  # chapter id -> (piece seconds, json mtime), newest piece kept
+    if render_dir.is_dir():
+        for f in render_dir.glob("*.json"):
+            if "-" not in f.name:
+                continue
+            try:
+                secs = float(json.loads(f.read_text(encoding="utf-8"))["seconds"])
+            except Exception:
+                continue
+            cid = f.name[:-5].rsplit("-", 1)[0]
+            if cid not in pieces or f.stat().st_mtime > pieces[cid][1]:
+                pieces[cid] = (secs, f.stat().st_mtime)
+    opening = None  # the hook's items, built only if chapter 1 is in the video
+    names = [c["name"] for c in p["chapters"]]
+
+    def build(k):
+        """A chapter's video items, as the render saw them (read-only: nothing prepared or voiced here)."""
+        nonlocal opening
+        chapter = p["chapters"][k]
+        items, _planned = video_items(p, d, chapter, recover=None, prepare=None)
+        items = _plugin_scenes(p, chapter, items)
+        if items and s.get("intro_card", True):
+            behind = p["chapters"][k - 1]["id"] if k else chapter["id"]
+            intro = {"type": "intro", "title": p["name"], "subtitle": chapter["name"],
+                     "images": _best_moments(p, d, behind)}
+            if chapter.get("intro_audio"):
+                intro["audio"] = d / "audio" / chapter["intro_audio"]
+                intro["narration"] = chapter.get("intro_text") or chapter["name"]
+            items = [intro] + items
+        if k == 0:
+            if opening is None:
+                opening = _hook_items_readonly(p, d)
+            if opening:
+                items = list(opening) + items  # the hook rides inside chapter 1's piece, ahead of its title card
+        return {"chapter": chapter, "items": items}
+
+    def timed(ch):
+        """The chapter's entries and computed length, from its items; False when a strip scrolls it."""
+        entries, t = [], 0.0
+        for it in ch["items"]:
+            if it.get("type") == "strip":
+                return None
+            if it.get("type") == "intro":
+                t += video.intro_seconds(_audio_len(it.get("audio")), s)
+                continue
+            dur = video.scene_seconds(_audio_len(it.get("audio")), it.get("narration", ""), s, len(it["images"]))
+            srcs = it.get("image_src") or ["" for _ in it["images"]]
+            for (off, shot), file in zip(video.shot_offsets(dur, it.get("bubbled"), len(it["images"])), srcs):
+                entries.append([round(t + off, 3), round(shot, 3), file])
+            t += dur
+        return entries, t
+
+    parts_meta = out.get("parts") or [{"seconds": None, "first": names[0] if names else "",
+                                       "last": names[-1] if names else ""}]
+    parts, start = [], 0
+    for meta in parts_meta:
+        try:
+            a = names.index(meta.get("first"), start)
+        except ValueError:
+            a = start
+        try:
+            b = names.index(meta.get("last"), a)
+        except ValueError:
+            b = len(names) - 1
+        entries, chs, t = [], [], 0.0
+        for k in range(a, b + 1):
+            if k >= len(p["chapters"]):
+                break
+            cid = p["chapters"][k]["id"]
+            if cid not in pieces:  # not in this render (a notice-only chapter, or never rendered)
+                continue
+            ch = build(k)
+            piece_secs = pieces[cid][0]
+            got = timed(ch)
+            stale = False
+            if got is not None:
+                centries, computed = got
+                scale = piece_secs / computed if computed > 0.05 else 1.0
+                stale = abs(scale - 1.0) > 0.02  # its items no longer time like the render did
+                if abs(scale - 1.0) > 0.001:
+                    centries = [[round(x[0] * scale, 3), round(x[1] * scale, 3), x[2]] for x in centries]
+                entries += [[round(x[0] + t, 3), x[1], x[2]] for x in centries]
+            chs.append({"id": cid, "name": ch["chapter"]["name"], "t": round(t, 3),
+                        "seconds": round(piece_secs, 3), "stale": stale})
+            t += piece_secs
+        parts.append({"seconds": meta.get("seconds") or round(t, 1), "entries": entries, "chapters": chs})
+        start = b + 1
+    return {"parts": parts}
+
+
 def run_video(job):
     """Render chapter by chapter (reusing chapters already made, see video.render_chapters), then
     join them into one video or several parts. A "preview" job (the Video stage's Test render) is a

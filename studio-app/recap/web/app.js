@@ -4284,7 +4284,7 @@ function renderYouTube() {
   renderUpload();
   renderShorts();
   renderSeo();
-  if (!yt) return;
+  if (!yt) { renderYtBrowse(); return; }
   const src = fileUrl(yt.drawn || yt.file, Math.round(yt.created || 0));
   $("#yt-thumb").src = src;
   $("#yt-thumb-link").href = src;
@@ -4330,7 +4330,33 @@ function renderYouTube() {
       title: pics.includes(x.id) ? (pics.length > 1 ? "Take this picture out" : "The thumbnail's picture") : "Use this picture",
       onclick: () => togglePicture(x.id) })));
   $("#yt-by").textContent = yt.by ? `Suggested by ${yt.by}.` : "";
+  renderYtBrowse();
 }
+
+// Every panel, stepped through one at a time, to use any of them in the thumbnail — not just the writer's candidates
+let ytBrowseIdx = 0, ytBrowseProject = null;
+
+function renderYtBrowse() {
+  const yt = current.youtube, box = $("#yt-browse");
+  const list = current.panels.filter((x) => x.enabled !== false);
+  if (!yt || !list.length) { box.hidden = true; return; }
+  box.hidden = false;
+  if (ytBrowseProject !== current.id) {  // another project: start at the picture the thumbnail uses
+    ytBrowseProject = current.id;
+    const first = (yt.pictures || [yt.panel])[0];
+    ytBrowseIdx = Math.max(0, list.findIndex((x) => x.id === first));
+  }
+  ytBrowseIdx = Math.min(Math.max(0, ytBrowseIdx), list.length - 1);
+  const x = list[ytBrowseIdx], pics = yt.pictures || [yt.panel];
+  const img = $("#yt-browse-img");
+  img.src = fileUrl(`panels/${x.file}`);
+  img.classList.toggle("on", pics.includes(x.id));
+  img.onclick = () => { togglePicture(x.id); };
+  const ch = current.chapters.find((c) => c.id === x.chapter);
+  $("#yt-browse-pos").textContent = `${ytBrowseIdx + 1} of ${list.length}` + (ch ? ` · ${ch.name}` : "");
+}
+$("#yt-browse-prev").addEventListener("click", (e) => { ytBrowseIdx -= e.shiftKey ? 25 : 1; renderYtBrowse(); });
+$("#yt-browse-next").addEventListener("click", (e) => { ytBrowseIdx += e.shiftKey ? 25 : 1; renderYtBrowse(); });
 
 // The thumbnail that goes up with the video (as youtube.chosen has it)
 const usedThumb = (yt) => [yt.use, "custom", "ai"].find((k) => k === "drawn" || (k && yt[k])) || "drawn";
@@ -6308,8 +6334,10 @@ function renderOutput() {
     $("#player").removeAttribute("src");
     $("#player").removeAttribute("poster");
     $("#output-parts").replaceChildren();
+    loadVideoTimeline(null);
     return;
   }
+  loadVideoTimeline(out);
   const parts = out.parts && out.parts.length ? out.parts : [{ video: out.video, srt: out.srt }];
   if (shownPart >= parts.length) shownPart = 0;
   const part = parts[shownPart];
@@ -6337,6 +6365,65 @@ function renderOutput() {
     $("#preview-link").textContent = `${pv.video.split("/").pop()} · ${lengthText(pv.seconds || 0)}`;
   }
 }
+// Now showing: the panel on screen in the player, mapped from the render's timing (GET video-timeline),
+// so a piece that's wrong (turned, say) can be fixed while watching instead of hunted for in the script.
+let videoTimeline = null, timelineAt = 0, nowShown = null;
+
+async function loadVideoTimeline(out) {
+  if (!out) { videoTimeline = null; nowShown = null; $("#now-showing").hidden = true; return; }
+  if (videoTimeline && timelineAt === out.time) { nowShown = null; updateNowShowing(); return; }  // (another part picked)
+  const at = out.time;
+  let tl = null;
+  try { tl = await api(`/api/projects/${current.id}/video-timeline`); } catch { /* no timeline: no box */ }
+  if (!current.output || current.output.time !== at) return;  // re-rendered (or project changed) while asking
+  videoTimeline = tl;
+  timelineAt = at;
+  nowShown = null;
+  updateNowShowing();
+}
+
+function updateNowShowing() {
+  const box = $("#now-showing"), player = $("#player");
+  if (!videoTimeline) return;
+  const part = videoTimeline.parts[shownPart];
+  if (!part || !part.entries.length) { box.hidden = true; return; }
+  const t = player.currentTime;
+  let lo = 0, hi = part.entries.length - 1, pick = -1;  // the last entry starting at or before t
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (part.entries[mid][0] <= t) { pick = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  const e = pick >= 0 ? part.entries[pick] : null;
+  if (!e || t > e[0] + e[1] + 0.2) { box.hidden = true; nowShown = null; return; }  // a title card, or between parts
+  if (nowShown === e) return;
+  nowShown = e;
+  const panel = current.panels.find((x) => x.file === e[2]);
+  const ch = part.chapters.find((c) => e[0] >= c.t && e[0] < c.t + c.seconds);
+  box.hidden = false;
+  $("#now-img").src = fileUrl(`panels/${e[2]}`);
+  $("#now-label").textContent = (ch ? ch.name + (ch.stale ? " (changed since the render — timing approximate)" : "") : "")
+    + (panel ? "" : " — piece not in the project any more");
+  $("#now-rotl").disabled = $("#now-rotr").disabled = $("#now-open").disabled = !panel;
+}
+
+function nowPanel() {
+  return nowShown ? current.panels.find((x) => x.file === nowShown[2]) : null;
+}
+$("#now-rotl").addEventListener("click", () => { const p = nowPanel(); if (p) rotatePiece(p, 270, $("#now-img")); });
+$("#now-rotr").addEventListener("click", () => { const p = nowPanel(); if (p) rotatePiece(p, 90, $("#now-img")); });
+$("#now-open").addEventListener("click", () => {
+  const p = nowPanel();
+  if (!p) return;
+  let i = current.panels.findIndex((x) => x.id === p.id);  // its scene's head piece is what the script opens
+  while (i > 0 && current.panels[i].joined && current.panels[i - 1].chapter === current.panels[i].chapter) i -= 1;
+  sceneChapter = p.chapter;
+  sceneSel = current.panels[i].id;
+  showTab("script");
+  renderPanels();
+});
+$("#player").addEventListener("timeupdate", updateNowShowing);
+$("#player").addEventListener("seeked", updateNowShowing);
+
 $("#preview-render").addEventListener("click", () => {
   if (!current.chapters.length) return notify("Import a folder or add pages first.", "No pages yet");
   const v = $("#preview-len").value;  // "audio60" first minute with voice, "60" silent, "0" whole silent
@@ -7695,6 +7782,28 @@ async function showPluginList() {
 }
 
 $("#plg-show").addEventListener("click", showPluginList);
+
+// Update all: every plugin downloaded again from its list, even the up-to-date ones, so everything here is the
+// lists' current files. Feature plugins ask for a restart before they run.
+$("#plg-update-all").addEventListener("click", async (e) => {
+  if (!await ask("Update all the plugins?", "Every plugin is downloaded again from its list, even the ones already " +
+    "up to date, and new ones on the lists are installed. Ones you removed stay removed. This can take a minute.",
+    { ok: "Update all" })) return;
+  const btn = e.target, note = $("#plg-update-note");
+  btn.disabled = true;
+  note.textContent = "Updating…";
+  let r;
+  try { r = await api("/api/plugins/update-all", { method: "POST", json: {} }); }
+  catch (err) { btn.disabled = false; note.textContent = ""; return notify(err.message, "Not updated"); }
+  btn.disabled = false;
+  const parts = [];
+  for (const [url, s] of Object.entries(r.lists || {})) parts.push(listSummary(s.name || url, s));
+  for (const [url, err] of Object.entries(r.errors || {})) parts.push(`${url}: couldn't check it — ${err}`);
+  note.textContent = "";
+  await renderPluginSettings();
+  renderSourceSettings();
+  notify(parts.join(" ") + (r.restart ? " Restart Recap Studio to use the changes." : ""), "Plugins updated");
+});
 
 // Restart now: the app closes and opens again (in the window, a new window opens; in a browser, this page waits for
 // it and reloads). A running job stops where it is, as when the app is closed.
